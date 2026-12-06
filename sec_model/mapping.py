@@ -222,13 +222,21 @@ def _resolve_one(c: Concept, statements: dict[str, MergedStatement], fy: str) ->
     return _unmapped(c.name, fy)
 
 
+def _period_labels(stmt: MergedStatement) -> list[str]:
+    """The fiscal-year labels (oldest first), then the statement's other period labels
+    (quarter, year-to-date, Q4*, LTM) in period order."""
+    annual = list(stmt.fy_labels)
+    return annual + [lb for lb in stmt.labels() if lb not in annual]
+
+
 def resolve(statements: dict[str, MergedStatement]) -> dict[str, dict[str, ConceptValue]]:
-    """concept -> fiscal year (oldest first) -> ConceptValue."""
+    """concept -> period label (fiscal years oldest first, then the quarterly periods)
+    -> ConceptValue."""
     out: dict[str, dict[str, ConceptValue]] = {}
-    fallback_years = next((s.fy_labels for s in statements.values()), [])
+    fallback_years = next((_period_labels(s) for s in statements.values()), [])
     for c in CONCEPTS:
         first = next((statements[t] for t in c.stypes if t in statements), None)
-        years = first.fy_labels if first is not None else fallback_years
+        years = _period_labels(first) if first is not None else fallback_years
         out[c.name] = {fy: _resolve_one(c, statements, fy) for fy in years}
     _separate_cash_ends(out, statements)
     _separate_distributions(out)

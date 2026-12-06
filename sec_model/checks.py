@@ -1,5 +1,5 @@
-"""Tie-out checks run on every build (spec section 5.5)."""
-from .types import CheckResult, ConceptValue, MergedStatement
+"""Tie-out checks run on every build (spec section 5.5; quarterly: 5.4 and 7a)."""
+from .types import CheckResult, ConceptValue, MergedStatement, Period
 
 API_CONCEPTS = ("Revenue", "NetIncome", "TotalAssets", "OperatingCashFlow")
 COVERAGE_STATEMENTS = (("IS", "Income statement"), ("BS", "Balance sheet"),
@@ -147,9 +147,97 @@ def _statement_has(stmt: MergedStatement | None, fy: str) -> bool:
             any(not r.is_abstract and r.values.get(fy) is not None for r in stmt.rows))
 
 
+def _ytd_sum_checks(periods: list[Period], mapping: dict) -> list[CheckResult]:
+    """9M = Q1 + Q2 + Q3 (WARN) for Revenue and NetIncome, per fiscal year with all three
+    quarter periods and a 9M year-to-date; the concept leads the note."""
+    name = "YTD = sum of quarters"
+    labels = {p.label: p for p in periods}
+    out = []
+    for fy in sorted({p.fy for p in periods if p.kind == "ytd" and p.q == 3}):
+        quarters = [f"FY{fy} Q{q}" for q in (1, 2, 3)]
+        ytd = f"FY{fy} 9M"
+        if not all(labels.get(lb) is not None and labels[lb].kind == "quarter"
+                   for lb in quarters):
+            continue
+        for concept in ("Revenue", "NetIncome"):
+            gone = [lb for lb in [ytd] + quarters if _get(mapping, concept, lb) is None]
+            if gone:
+                out.append(_skip(name, ytd, f"{concept}: missing input: " + ", ".join(gone)))
+                continue
+            out.append(_compare(name, ytd, _get(mapping, concept, ytd),
+                                sum(_get(mapping, concept, lb) for lb in quarters), "WARN",
+                                f"{concept}: {ytd} vs Q1+Q2+Q3"))
+    return out
+
+
+def _q4_outlier(p: Period, mapping: dict) -> CheckResult:
+    """A derived Q4 revenue more than twice the largest of Q1..Q3 (in absolute value) is
+    WARN: usually a 10-K/10-Q mismatch (recast, acquisition, a missing quarter)."""
+    name = "Derived Q4 outlier"
+    quarters = [f"FY{p.fy} Q{q}" for q in (1, 2, 3)]
+    gone = [lb for lb in [p.label] + quarters if _get(mapping, "Revenue", lb) is None]
+    if gone:
+        return _skip(name, p.label, "missing input: Revenue " + ", ".join(gone))
+    q4 = abs(_get(mapping, "Revenue", p.label))
+    limit = 2 * max(abs(_get(mapping, "Revenue", lb)) for lb in quarters)
+    return CheckResult(name, p.label, "WARN" if q4 > limit else "PASS", q4, limit, 0.0,
+                       "|Q4 revenue| vs 2 x max |Q1..Q3 revenue|"
+                       + (": derived Q4 outlier" if q4 > limit else ""))
+
+
+def _discrete_cash_roll(p: Period, mapping: dict) -> CheckResult:
+    """Opening + the quarter's (derived) net change = closing (WARN: compounds two filings'
+    rounding). Opening is the previous year-to-date's ending cash (the prior fiscal year's
+    for Q1, the 9M's for Q4*); closing is the quarter's own year-to-date ending cash (the
+    fiscal year's for Q4*) -- the derived quarter's own cash rows are differences."""
+    name = "Cash roll-forward (discrete quarter)"
+    if p.kind == "derived_q":
+        opening, closing = f"FY{p.fy} 9M", f"FY{p.fy}"
+    else:
+        opening = f"FY{p.fy} {3 * (p.q - 1)}M" if p.q > 1 else f"FY{p.fy - 1}"
+        closing = f"FY{p.fy} {3 * p.q}M"
+    o = _get(mapping, "CFEndingCash", opening)
+    n = _get(mapping, "NetChangeInCash", p.label)
+    c = _get(mapping, "CFEndingCash", closing)
+    gone = [f"{what} {lb}" for what, lb, v in (("CFEndingCash", opening, o),
+                                               ("NetChangeInCash", p.label, n),
+                                               ("CFEndingCash", closing, c)) if v is None]
+    if gone:
+        return _skip(name, p.label, "missing input: " + ", ".join(gone))
+    return _compare(name, p.label, o + n, c, "WARN",
+                    f"opening = {opening} ending cash; closing = {closing} ending cash")
+
+
+def _quarterly_checks(periods: list[Period], mapping: dict,
+                      cf: MergedStatement | None) -> list[CheckResult]:
+    results: list[CheckResult] = []
+    for p in periods:
+        if p.kind in ("ytd", "quarter"):
+            results.append(_tie_check("BS balances", p.label, mapping, ("TotalAssets",),
+                                      "LiabilitiesAndEquity", "FAIL"))
+        if p.kind == "ytd":
+            # A 10-Q cash flow is year-to-date, so the tie and the roll use the ytd columns;
+            # the opening cash is the prior fiscal year's close.
+            results.append(_tie_check("NI ties IS=CF", p.label, mapping, ("NetIncome",),
+                                      "CFNetIncome", "FAIL"))
+            results.append(_cash_roll(p.label, mapping, f"FY{p.fy - 1}", cf))
+    results.extend(_ytd_sum_checks(periods, mapping))
+    results.extend(_q4_outlier(p, mapping) for p in periods if p.kind == "derived_q")
+    results.extend(_discrete_cash_roll(p, mapping) for p in periods
+                   if p.kind in ("quarter", "derived_q"))
+    return results
+
+
 def run_checks(statements: dict[str, MergedStatement], mapping: dict[str, dict[str, ConceptValue]],
-               facts_values: dict[str, dict[str, float]]) -> list[CheckResult]:
+               facts_values: dict[str, dict[str, float]],
+               periods: list[Period] | None = None) -> list[CheckResult]:
+    """The annual checks per fiscal year (unchanged when ``periods`` is None); with
+    ``periods``, quarterly labels are kept out of the annual checks and the quarterly
+    checks (``_quarterly_checks``) are appended."""
     years = _years(statements, mapping, facts_values)
+    if periods is not None:
+        quarterly = {p.label for p in periods if p.kind != "annual"}
+        years = [fy for fy in years if fy not in quarterly]
     results: list[CheckResult] = []
     for i, fy in enumerate(years):
         prior = years[i - 1] if i > 0 else None
@@ -174,6 +262,8 @@ def run_checks(statements: dict[str, MergedStatement], mapping: dict[str, dict[s
             ok = _get(mapping, concept, fy) is not None
             results.append(CheckResult(f"Coverage: {concept}", fy, "PASS" if ok else "WARN",
                                        None, None, 0.0, "" if ok else "not mapped"))
+    if periods:
+        results.extend(_quarterly_checks(periods, mapping, statements.get("CF")))
     return results
 
 

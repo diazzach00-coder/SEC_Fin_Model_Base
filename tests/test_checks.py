@@ -359,3 +359,134 @@ def test_shared_row_skip_only_without_prior_close():
     assert result(res, "Cash roll-forward", "FY2024").status == "PASS"     # 20 + 5 = 25
     m["CFEndingCash"]["FY2024"] = replace(m["CFEndingCash"]["FY2024"], value=40.0)
     assert result(run_checks({}, m, {}), "Cash roll-forward", "FY2024").status == "FAIL"
+
+
+# ---- quarterly checks (periods given) ----------------------------------------------------
+from sec_model.types import Period  # noqa: E402
+
+_E = {1: date(2025, 3, 31), 2: date(2025, 6, 30), 3: date(2025, 9, 30)}
+Q_PERIODS = ([Period(date(2024, 12, 31), 12, "FY2024", "annual", 2024, None),
+              Period(date(2025, 12, 31), 12, "FY2025", "annual", 2025, None)]
+             + [p for q in (1, 2, 3) for p in (
+                 Period(_E[q], 3, f"FY2025 Q{q}", "quarter", 2025, q,
+                        fallback_recipe=(("minus", f"FY2025 {3 * q}M", f"FY2025 {3 * q - 3}M")
+                                         if q > 1 else None)),
+                 Period(_E[q], 3 * q, f"FY2025 {3 * q}M", "ytd", 2025, q))]
+             + [Period(date(2025, 12, 31), 3, "FY2025 Q4*", "derived_q", 2025, 4,
+                       recipe=("minus", "FY2025", "FY2025 9M"))])
+
+
+def by_note(results, name, fy, prefix):
+    hits = [r for r in results if r.name == name and r.fy == fy and r.note.startswith(prefix)]
+    assert len(hits) == 1, [(r.name, r.fy, r.note) for r in results if r.name == name]
+    return hits[0]
+
+
+def test_periods_none_and_annual_periods_give_identical_results():
+    m = mp(TotalAssets={"FY2024": 10.0, "FY2025": 12.0},
+           LiabilitiesAndEquity={"FY2024": 10.0, "FY2025": 12.0},
+           CFBeginningCash={"FY2025": 5.0}, NetChangeInCash={"FY2025": 1.0},
+           CFEndingCash={"FY2024": 5.0, "FY2025": 6.0})
+    st = {"BS": stmt("BS", [mrow("Total assets", {"FY2024": 10.0, "FY2025": 12.0}, indent=0)],
+                     years=("FY2024", "FY2025"))}
+    assert run_checks(st, m, {}) == run_checks(st, m, {}, periods=Q_PERIODS[:2])
+
+
+def test_quarterly_labels_do_not_join_the_annual_checks():
+    m = mp(TotalAssets={"FY2025": 12.0, "FY2025 9M": 11.0},
+           LiabilitiesAndEquity={"FY2025": 12.0, "FY2025 9M": 11.0})
+    res = run_checks({}, m, {}, periods=Q_PERIODS)
+    assert not [r for r in res if r.fy == "FY2025 9M" and r.name.startswith("API")]
+    assert not [r for r in res if r.fy == "FY2025 Q3" and r.name.startswith("Coverage")]
+    assert result(res, "BS balances", "FY2025").status == "PASS"
+
+
+def test_ytd_period_runs_bs_ni_tie_and_cash_roll_on_the_ytd_column():
+    m = mp(TotalAssets={"FY2025 9M": 500.0}, LiabilitiesAndEquity={"FY2025 9M": 500.0},
+           NetIncome={"FY2025 9M": 30.0}, CFNetIncome={"FY2025 9M": 30.0},
+           CFBeginningCash={"FY2025 9M": 100.0}, NetChangeInCash={"FY2025 9M": 25.0},
+           CFEndingCash={"FY2024": 100.0, "FY2025 9M": 125.0})
+    res = run_checks({}, m, {}, periods=Q_PERIODS)
+    assert result(res, "BS balances", "FY2025 9M").status == "PASS"
+    assert result(res, "NI ties IS=CF", "FY2025 9M").status == "PASS"
+    roll = result(res, "Cash roll-forward", "FY2025 9M")
+    assert roll.status == "PASS" and roll.note == "opening = FY2024 ending cash"
+    m["CFNetIncome"]["FY2025 9M"] = cv("CFNetIncome", "FY2025 9M", 20.0)
+    m["CFEndingCash"]["FY2025 9M"] = cv("CFEndingCash", "FY2025 9M", 140.0)
+    res = run_checks({}, m, {}, periods=Q_PERIODS)
+    assert result(res, "NI ties IS=CF", "FY2025 9M").status == "FAIL"
+    assert result(res, "Cash roll-forward", "FY2025 9M").status == "FAIL"
+    assert result(res, "BS balances", "FY2025 6M").status == "SKIP"
+
+
+def test_quarter_period_runs_bs_balances_only():
+    m = mp(TotalAssets={"FY2025 Q3": 500.0}, LiabilitiesAndEquity={"FY2025 Q3": 540.0},
+           NetIncome={"FY2025 Q3": 10.0}, CFNetIncome={"FY2025 Q3": 99.0})
+    res = run_checks({}, m, {}, periods=Q_PERIODS)
+    assert result(res, "BS balances", "FY2025 Q3").status == "FAIL"
+    assert not [r for r in res if r.fy == "FY2025 Q3"
+                and r.name in ("NI ties IS=CF", "Cash roll-forward", "CF cash vs BS cash")]
+
+
+def test_ytd_equals_sum_of_quarters_pass_warn_skip():
+    name = "YTD = sum of quarters"
+    m = mp(Revenue={"FY2025 Q1": 100.0, "FY2025 Q2": 100.0, "FY2025 Q3": 100.0,
+                    "FY2025 9M": 300.4},
+           NetIncome={"FY2025 Q1": 9.0, "FY2025 Q2": 10.0, "FY2025 Q3": 11.0, "FY2025 9M": 35.0})
+    res = run_checks({}, m, {}, periods=Q_PERIODS)
+    rev = by_note(res, name, "FY2025 9M", "Revenue")
+    assert rev.status == "PASS" and (rev.lhs, rev.rhs) == (300.4, 300.0)
+    ni = by_note(res, name, "FY2025 9M", "NetIncome")
+    assert ni.status == "WARN" and (ni.lhs, ni.rhs) == (35.0, 30.0)
+    m["NetIncome"]["FY2025 Q2"] = cv("NetIncome", "FY2025 Q2", None)
+    ni = by_note(run_checks({}, m, {}, periods=Q_PERIODS), name, "FY2025 9M", "NetIncome")
+    assert ni.status == "SKIP" and "FY2025 Q2" in ni.note
+    # A fiscal year without all of Q1..Q3 gets no result at all.
+    res = run_checks({}, m, {}, periods=[p for p in Q_PERIODS if p.label != "FY2025 Q1"])
+    assert not [r for r in res if r.name == name]
+
+
+def _focus2_mapping(extra):
+    # Merged IS shaped like a 10-K + three 10-Qs; Q4* is derived (FY - 9M) then resolved.
+    from sec_model.derive import fill_derived
+    from sec_model.mapping import resolve
+    rev = {"FY2025": 400.0 + extra, "FY2025 Q1": 100.0, "FY2025 3M": 100.0,
+           "FY2025 Q2": 100.0, "FY2025 6M": 200.0, "FY2025 Q3": 100.0, "FY2025 9M": 300.0,
+           "FY2025 Q4*": None}
+    is_ = MergedStatement(stype="IS", currency="USD", fy_labels=["FY2024", "FY2025"],
+                          fy_ends={p.label: p.end for p in Q_PERIODS[:2]},
+                          rows=[mrow("Revenues", rev, indent=0, key="us-gaap_Revenues")],
+                          sources={}, periods=list(Q_PERIODS))
+    return resolve({"IS": fill_derived(is_)})
+
+
+def test_derived_q4_revenue_three_times_the_quarters_warns():
+    # Review Focus 2: FY 600 - 9M 300 = Q4 300 = 3 x the 100 quarters.
+    name = "Derived Q4 outlier"
+    c = result(run_checks({}, _focus2_mapping(200.0), {}, periods=Q_PERIODS), name, "FY2025 Q4*")
+    assert c.status == "WARN" and (c.lhs, c.rhs) == (300.0, 200.0)
+    c = result(run_checks({}, _focus2_mapping(0.0), {}, periods=Q_PERIODS), name, "FY2025 Q4*")
+    assert c.status == "PASS" and (c.lhs, c.rhs) == (100.0, 200.0)
+    m = _focus2_mapping(0.0)
+    m["Revenue"]["FY2025 Q2"] = cv("Revenue", "FY2025 Q2", None)
+    c = result(run_checks({}, m, {}, periods=Q_PERIODS), name, "FY2025 Q4*")
+    assert c.status == "SKIP" and "FY2025 Q2" in c.note
+
+
+def test_discrete_quarter_cash_roll_pass_warn_skip():
+    name = "Cash roll-forward (discrete quarter)"
+    m = mp(CFEndingCash={"FY2024": 100.0, "FY2025 3M": 110.0, "FY2025 6M": 130.0,
+                         "FY2025 9M": 125.0, "FY2025": 150.0},
+           NetChangeInCash={"FY2025 Q1": 10.0, "FY2025 Q2": 20.0, "FY2025 Q3": -5.0,
+                            "FY2025 Q4*": 25.0})
+    res = run_checks({}, m, {}, periods=Q_PERIODS)
+    for q in ("FY2025 Q1", "FY2025 Q2", "FY2025 Q3", "FY2025 Q4*"):
+        assert result(res, name, q).status == "PASS", q
+    q3 = result(res, name, "FY2025 Q3")
+    assert (q3.lhs, q3.rhs) == (125.0, 125.0)
+    assert q3.note == "opening = FY2025 6M ending cash; closing = FY2025 9M ending cash"
+    m["NetChangeInCash"]["FY2025 Q3"] = cv("NetChangeInCash", "FY2025 Q3", -15.0)
+    assert result(run_checks({}, m, {}, periods=Q_PERIODS), name, "FY2025 Q3").status == "WARN"
+    del m["CFEndingCash"]["FY2025 6M"]
+    c = result(run_checks({}, m, {}, periods=Q_PERIODS), name, "FY2025 Q3")
+    assert c.status == "SKIP" and "FY2025 6M" in c.note

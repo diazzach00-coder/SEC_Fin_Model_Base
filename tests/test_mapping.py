@@ -1071,3 +1071,34 @@ def test_gated_investment_tags_skip_securities_rows(tag, label):
     # an equity-method row under the same gated tag is still taken
     st["BS"] = mstmt("BS", [mrow(tag, "Investments", {"FY2023": 70.0, "FY2024": 80.0})])
     assert resolve(st)["EquityInvestments"]["FY2024"].value == 80.0
+
+
+def test_resolve_covers_quarter_derived_and_ltm_period_labels():
+    from sec_model.types import Period
+    e25, q3_25, q3_26 = date(2025, 12, 31), date(2025, 9, 30), date(2026, 9, 30)
+    periods = [Period(e25, 12, "FY2025", "annual", 2025, None),
+               Period(q3_25, 9, "FY2025 9M", "ytd", 2025, 3),
+               Period(e25, 3, "FY2025 Q4*", "derived_q", 2025, 4,
+                      recipe=("minus", "FY2025", "FY2025 9M")),
+               Period(q3_26, 3, "FY2026 Q3", "quarter", 2026, 3),
+               Period(q3_26, 12, "LTM FY2026 Q3", "ltm", 2026, 3,
+                      recipe=("ltm", "FY2025", "FY2026 9M", "FY2025 9M"))]
+    is_ = MergedStatement(stype="IS", currency="USD", fy_labels=["FY2025"],
+                          fy_ends={"FY2025": e25}, sources={}, periods=periods, rows=[
+                              mrow("us-gaap_Revenues", "Revenues",
+                                   {"FY2025": 400.0, "FY2025 9M": 300.0, "FY2025 Q4*": 100.0,
+                                    "FY2026 Q3": 120.0, "LTM FY2026 Q3": 430.0})])
+    rev = resolve({"IS": is_})["Revenue"]
+    assert list(rev) == ["FY2025", "FY2025 9M", "FY2025 Q4*", "FY2026 Q3", "LTM FY2026 Q3"]
+    assert rev["FY2026 Q3"].value == 120.0 and rev["FY2026 Q3"].status == "OK"
+    assert rev["FY2025 Q4*"].value == 100.0 and rev["FY2025 Q4*"].fy == "FY2025 Q4*"
+    assert rev["LTM FY2026 Q3"].value == 430.0
+
+
+def test_resolve_keeps_fy_labels_without_a_period():
+    # A legacy label with no fy_ends entry has no Period but still gets an (UNMAPPED) year.
+    s = mstmt("IS", [mrow("us-gaap_Revenues", "Revenues", {"FY2024": 1.0, "FY2025": None})],
+              years=("FY2024", "FY2025"))
+    s.fy_ends.pop("FY2025")
+    s.periods = s.periods[:1]
+    assert list(resolve({"IS": s})["Revenue"]) == ["FY2024", "FY2025"]
