@@ -11,15 +11,59 @@
 A subtraction or LTM needs every component (else None) and applies to ``money`` rows only:
 a weighted-average unit count or a per-unit figure is not additive (FY - 9M of diluted
 units is not the Q4 count), so those cells stay None; copies apply to every row. Abstract
-rows stay None. Provenance is per period: ``sources[label]`` becomes a ``SourceRec`` with
+rows stay None. Cash BALANCE rows on the cash flow statement (beginning / ending cash) are
+copied, not differenced: for ``minus(a, b)`` ending = a's ending cash and beginning = b's
+ending cash (Q4*: FY ending / 9M ending); for ``ltm(fy, ytd, prior)`` ending = ytd's ending
+and beginning = prior's ending. They are the rows the ``CFBeginningCash`` /
+``CFEndingCash`` concepts resolve to when a mapping is passed, else the rows with a cash
+tag whose label reads "beginning" / "end of (the) period|year"; like every derived cell they
+are filled only when each component period has a source. Provenance is per period: ``sources[label]`` becomes a ``SourceRec`` with
 form ``"derived"`` and the component periods' accessions joined by ``+`` (recipe order,
 duplicates dropped), set only when every component period has a source.
 """
+import re
 from dataclasses import replace
 
 from .types import MergedStatement, Period, SourceRec
 
 _ADDITIVE_UNITS = ("money",)
+_CASH_TAGS = ("CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+              "CashAndCashEquivalentsAtCarryingValue", "Cash")
+_CASH_LABEL = re.compile(r"beginning|end of (the )?(period|year)", re.IGNORECASE)
+
+
+def _cash_rows(stmt: MergedStatement, mapping: dict | None) -> tuple[set, set]:
+    """(beginning-cash row keys, ending-cash row keys) of a cash flow statement."""
+    if stmt.stype != "CF":
+        return set(), set()
+    keys = {c: {cv.row_key for cv in ((mapping or {}).get(c) or {}).values() if cv.row_key}
+            for c in ("CFBeginningCash", "CFEndingCash")}
+    if keys["CFBeginningCash"] or keys["CFEndingCash"]:
+        # A row both concepts claim is the ending balance (as in mapping._separate_cash_ends).
+        return keys["CFBeginningCash"] - keys["CFEndingCash"], keys["CFEndingCash"]
+    begin, end = set(), set()
+    for r in stmt.rows:
+        if r.is_abstract or r.tag.split("_", 1)[-1] not in _CASH_TAGS:
+            continue
+        m = _CASH_LABEL.search(r.label)
+        if m:
+            (begin if m.group(0).lower() == "beginning" else end).add(r.key)
+    return begin, end
+
+
+def _balance_labels(op: str, labels: list[str]) -> tuple[str, str] | None:
+    """(period whose ending cash closes, period whose ending cash opens) the derived one."""
+    if op == "minus":
+        return labels[0], labels[1]
+    if op == "ltm":
+        return labels[1], labels[2]
+    return None
+
+
+def _ending_cash(stmt: MergedStatement, end_keys: set, label: str) -> float | None:
+    """The period's ending cash: the first ending-cash row with a value for it."""
+    return next((r.values[label] for r in stmt.rows
+                 if r.key in end_keys and r.values.get(label) is not None), None)
 
 
 def _parts(recipe: tuple) -> tuple[str, list[str]]:
@@ -86,10 +130,13 @@ def _plan(stmt: MergedStatement, period: Period, labels: set[str]) -> tuple | No
     return None
 
 
-def fill_derived(stmt: MergedStatement) -> MergedStatement:
+def fill_derived(stmt: MergedStatement, *, mapping: dict | None = None) -> MergedStatement:
     """A copy of ``stmt`` with its derived cells (Q4*, LTM, discrete quarters) filled and a
-    ``"derived"`` source recorded for each period filled. The input is not modified."""
+    ``"derived"`` source recorded for each period filled. The input is not modified.
+    ``mapping`` (``resolve`` output, optional) identifies the cash balance rows."""
     labels = {p.label for p in stmt.periods}
+    begin_keys, end_keys = _cash_rows(stmt, mapping)
+    balance_keys = begin_keys | end_keys
     rows = [replace(r, values=dict(r.values)) for r in stmt.rows]
     sources = dict(stmt.sources)
     for period in stmt.periods:
@@ -99,12 +146,20 @@ def fill_derived(stmt: MergedStatement) -> MergedStatement:
         recipe, every_cell = plan
         op, parts = _parts(recipe)
         filled = False
+        # Balance rows copy one component, but only when the whole recipe is computable.
+        closes_opens = (_balance_labels(op, parts)
+                        if all(lb in stmt.sources for lb in parts) else None)
         for src_row, row in zip(stmt.rows, rows):
             if row.is_abstract:
                 continue
             if not every_cell and src_row.values.get(period.label) is not None:
                 continue                         # a reported value is never overwritten
-            v = _compute(op, parts, src_row.values, row.unit)
+            if row.key in balance_keys and op != "copy":
+                v = (None if closes_opens is None
+                     else src_row.values.get(closes_opens[0]) if row.key in end_keys
+                     else _ending_cash(stmt, end_keys, closes_opens[1]))
+            else:
+                v = _compute(op, parts, src_row.values, row.unit)
             row.values[period.label] = v
             filled = filled or v is not None
         # A quarter that had a reported 3-month column keeps that filing as its source.

@@ -322,7 +322,8 @@ def test_oke_end_to_end_quarter_ltm_and_missing_6m():
     assert rev["FY2025 Q4*"] == fy25 - ytd25
     assert stm["IS"].sources["LTM FY2026 Q3"].accession == f"{k.accession}+{q.accession}"
 
-    # No 6M ytd anywhere: the FY2026 Q3 cash flow cannot be derived and stays None.
+    # No 6M ytd anywhere: the FY2026 Q3 cash flow cannot be derived and stays None (cash
+    # balance rows included: the recipe's FY2026 6M period does not exist).
     cf = stm["CF"]
     assert all(r.values["FY2026 Q3"] is None for r in cf.rows)
     assert "FY2026 Q3" not in cf.sources
@@ -330,6 +331,17 @@ def test_oke_end_to_end_quarter_ltm_and_missing_6m():
     assert da["FY2025 Q4*"] == _cell(pk["CF"], "us-gaap_DepreciationDepletionAndAmortization",
                                      FYE_25, 12) - \
         _cell(pq["CF"], "us-gaap_DepreciationDepletionAndAmortization", Q3, 9)
+    # Cash balance rows are copied: Q4* ending = the 10-K's ending cash, Q4* beginning =
+    # the 9M ending cash; LTM ending = the 9M (2026) ending, beginning = the 9M (2025)
+    # ending. The 10-K and 10-Q ending rows have different keys ("... end of period" vs
+    # "... end of period (a)"), so each fills from its own filing's values.
+    k_end = by_label(cf, CASH + "|Cash and cash equivalents at end of period")
+    q_end = by_label(cf, CASH + "|Cash and cash equivalents at end of period (a)")
+    begin = by_label(cf, CASH)
+    assert k_end["FY2025 Q4*"] == k_end["FY2025"] == 78.0
+    assert begin["FY2025 Q4*"] == q_end["FY2025 9M"] == 1199.0
+    assert q_end["LTM FY2026 Q3"] == q_end["FY2026 9M"] == 4186.0
+    assert begin["LTM FY2026 Q3"] == q_end["FY2025 9M"] == 1199.0
     # BS: Q4* = the 10-K balance sheet; LTM = the latest quarter's.
     assets = by_label(stm["BS"], "us-gaap_Assets")
     assert assets["FY2025 Q4*"] == assets["FY2025"] == 66641.0
@@ -342,3 +354,76 @@ def test_unknown_or_malformed_recipe_raises(recipe):
     s = mstmt("IS", [mrow(REV, {"FY2025": 1.0, "X": None})], [P["FY2025"], p], {})
     with pytest.raises(ValueError):
         fill_derived(s)
+
+
+# ---- cash balance rows on the cash flow statement are copied, not differenced ----------
+CASH = "us-gaap_CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"
+BEGIN, END, NET = CASH, CASH + "|Cash at end of period", CASH + "PeriodIncreaseDecreaseIncludingExchangeRateEffect"
+
+
+def cash_cf(periods, begin, net, end, sources, labels=("Cash at beginning of period",
+                                                      "Cash at end of period")):
+    rows = [mrow(BEGIN, begin, label=labels[0]), mrow(NET, net, label="Net change in cash"),
+            mrow(END, end, label=labels[1])]
+    rows[2].tag = CASH                      # a dimensional-duplicate key keeps the bare tag
+    return mstmt("CF", rows, periods, sources)
+
+
+def _cash_2025():
+    # FY2024 close 100; 3M close 110, 6M 130, 9M 125, FY2025 close 150.
+    ytd = {"FY2025 3M": (100.0, 10.0, 110.0), "FY2025 6M": (100.0, 30.0, 130.0),
+           "FY2025 9M": (100.0, 25.0, 125.0), "FY2025": (100.0, 50.0, 150.0)}
+    labels = [p.label for p in YEAR_2025]
+    begin = {lb: ytd[lb][0] if lb in ytd else None for lb in labels}
+    net = {lb: ytd[lb][1] if lb in ytd else None for lb in labels}
+    end = {lb: ytd[lb][2] if lb in ytd else None for lb in labels}
+    srcs = {k: v for k, v in SOURCES_2025.items() if k[-1] not in "123"}
+    return cash_cf(YEAR_2025, begin, net, end, srcs)
+
+
+def test_cash_balance_rows_copy_opening_and_closing_balances():
+    d = fill_derived(_cash_2025())
+    b, n, e = by_label(d, BEGIN), by_label(d, NET), by_label(d, END)
+    expect = {"FY2025 Q1": (100.0, 10.0, 110.0), "FY2025 Q2": (110.0, 20.0, 130.0),
+              "FY2025 Q3": (130.0, -5.0, 125.0), "FY2025 Q4*": (125.0, 25.0, 150.0)}
+    for lb, (vb, vn, ve) in expect.items():
+        assert (b[lb], n[lb], e[lb]) == (vb, vn, ve), lb
+        assert b[lb] + n[lb] == e[lb], lb                     # each derived column rolls
+
+
+def test_cash_balance_rows_in_ltm():
+    s = cash_cf(LTM_PERIODS,
+                {"FY2025": 100.0, "FY2025 9M": 100.0, "FY2026 9M": 150.0},
+                {"FY2025": 50.0, "FY2025 9M": 25.0, "FY2026 9M": 40.0},
+                {"FY2025": 150.0, "FY2025 9M": 125.0, "FY2026 9M": 190.0},
+                dict(LTM_SOURCES))
+    d = fill_derived(s)
+    lb = "LTM FY2026 Q3"
+    assert (by_label(d, BEGIN)[lb], by_label(d, NET)[lb], by_label(d, END)[lb]) == \
+        (125.0, 65.0, 190.0)                                  # 125 + 65 = 190
+
+
+def test_cash_rows_from_the_mapping_when_given():
+    # Labels the fallback regex does not catch: only the mapping's row keys identify them.
+    s = _cash_2025()
+    s.rows[0].label, s.rows[2].label = "Cash, opening balance", "Cash, closing balance"
+    assert by_label(fill_derived(s), BEGIN)["FY2025 Q4*"] == 0.0      # differenced
+    from sec_model.types import ConceptValue
+    mapping = {c: {"FY2025": ConceptValue(c, "FY2025", 1.0, key, CASH, "x", "OK")}
+               for c, key in (("CFBeginningCash", BEGIN), ("CFEndingCash", END))}
+    d = fill_derived(s, mapping=mapping)
+    assert (by_label(d, BEGIN)["FY2025 Q4*"], by_label(d, END)["FY2025 Q4*"]) == (125.0, 150.0)
+
+
+def test_discrete_cash_roll_passes_on_a_consistent_derived_set():
+    from sec_model.checks import run_checks
+    from sec_model.mapping import resolve
+    d = fill_derived(_cash_2025())
+    m = resolve({"CF": d})
+    assert m["CFEndingCash"]["FY2025 Q4*"].value == 150.0
+    assert m["CFBeginningCash"]["FY2025 Q4*"].value == 125.0
+    res = [r for r in run_checks({"CF": d}, m, {}, periods=YEAR_2025)
+           if r.name == "Cash roll-forward (discrete quarter)"]
+    assert [(r.fy, r.status) for r in res] == [("FY2025 Q1", "SKIP"), ("FY2025 Q2", "PASS"),
+                                               ("FY2025 Q3", "PASS"), ("FY2025 Q4*", "PASS")]
+    assert "FY2024" in res[0].note                           # Q1 opening: no FY2024 close here
