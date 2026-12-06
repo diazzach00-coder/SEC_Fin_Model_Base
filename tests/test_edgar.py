@@ -8,6 +8,7 @@ from sec_model.edgar import (
     ReportEntry,
     choose_source_filing,
     list_annual_filings,
+    list_filings,
     locate_statements,
     parse_filing_summary,
     pick_statement_reports,
@@ -348,3 +349,27 @@ def test_locate_statements_accepts_pre_asc606_sales_revenue_net_anchor():
         folder(f) + "R6.htm": CF_HTML,
     })
     assert locate_statements(client, f)["IS"].html_file == "R2.htm"
+
+
+def test_list_filings_includes_10q_and_keeps_40f_rule():
+    fake = FakeClient({sub_url("CIK0000000010.json"): {"filings": {
+        "recent": arrays([
+            ("k1", "2026-02-20", "2025-12-31", "10-K", "a.htm"),
+            ("q1", "2025-05-01", "2025-03-31", "10-Q", "b.htm"),
+            ("q2", "2025-08-01", "2025-06-30", "10-Q/A", "c.htm"),
+            ("e1", "2025-08-02", "2025-06-30", "8-K", "d.htm"),
+        ]),
+        "files": [],
+    }}})
+    fs = list_filings(fake, 10)
+    assert [(f.form, f.accession) for f in fs] == [
+        ("10-Q", "q1"), ("10-Q/A", "q2"), ("10-K", "k1")]
+    assert [f.accession for f in list_filings(fake, 10, forms=("10-Q",))] == ["q1"]
+    assert [f.accession for f in list_annual_filings(fake, 10)] == ["k1"]
+    foreign = FakeClient({sub_url("CIK0000000011.json"): {"filings": {
+        "recent": arrays([("t1", "2025-02-20", "2024-12-31", "40-F", "a.htm"),
+                          ("q1", "2025-05-01", "2025-03-31", "10-Q", "b.htm")]),
+        "files": [],
+    }}})
+    with pytest.raises(UserFacingError, match="40-F"):
+        list_filings(foreign, 11)

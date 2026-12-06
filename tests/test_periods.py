@@ -1,0 +1,68 @@
+from datetime import date
+
+from sec_model.periods import (annual_periods, fiscal_quarter, quarterly_periods,
+                               select_periods)
+from sec_model.types import Filing
+
+
+def test_fiscal_quarter_december_fye():
+    assert fiscal_quarter(date(2026, 9, 30), 12, 31) == (2026, 3)
+    assert fiscal_quarter(date(2026, 3, 31), 12, 31) == (2026, 1)
+    assert fiscal_quarter(date(2025, 12, 31), 12, 31) == (2025, 4)
+
+
+def test_fiscal_quarter_may_fye():
+    assert fiscal_quarter(date(2026, 2, 28), 5, 31) == (2026, 3)
+    assert fiscal_quarter(date(2025, 8, 31), 5, 31) == (2026, 1)
+    assert fiscal_quarter(date(2025, 11, 30), 5, 31) == (2026, 2)
+
+
+def test_fiscal_quarter_53_week():
+    assert fiscal_quarter(date(2026, 1, 2), 12, 31) == (2025, 4)
+    assert fiscal_quarter(date(2025, 9, 27), 12, 31) == (2025, 3)
+    assert fiscal_quarter(date(2025, 6, 28), 12, 31) == (2025, 2)
+    assert fiscal_quarter(date(2025, 3, 29), 12, 31) == (2025, 1)
+
+
+def q(acc, report, form="10-Q"):
+    return Filing(cik=1, accession=acc, form=form, filing_date=report,
+                  report_date=report, primary_doc="a.htm")
+
+
+def test_quarterly_periods_labels_and_recipes():
+    annual = annual_periods(["FY2024", "FY2025"], {"FY2024": date(2024, 12, 31),
+                                                   "FY2025": date(2025, 12, 31)})
+    assert [(p.label, p.kind, p.months, p.recipe) for p in annual] == [
+        ("FY2024", "annual", 12, None), ("FY2025", "annual", 12, None)]
+    tenq = [q("a", date(2025, 3, 31)), q("b", date(2025, 6, 30)), q("c", date(2025, 9, 30)),
+            q("d", date(2026, 3, 31)), q("e", date(2026, 6, 30)), q("f", date(2026, 9, 30)),
+            q("g", date(2025, 9, 30), "10-Q/A"),
+            q("h", date(2024, 3, 31)), q("i", date(2024, 9, 30))]  # FY2024 outside window
+    ps = quarterly_periods(tenq, annual, 12, 31, q_years=1)
+    # window: fy > 2025 - 1 -> FY2025 and later
+    assert [p.label for p in ps] == [
+        "FY2025 Q1", "FY2025 3M", "FY2025 Q2", "FY2025 6M", "FY2025 Q3", "FY2025 9M",
+        "FY2025 Q4*",
+        "FY2026 Q1", "FY2026 3M", "FY2026 Q2", "FY2026 6M", "FY2026 Q3", "FY2026 9M",
+        "LTM FY2026 Q3"]
+    by = {p.label: p for p in ps}
+    assert by["FY2025 Q4*"].recipe == ("minus", "FY2025", "FY2025 9M")
+    assert by["FY2025 Q4*"].kind == "derived_q" and by["FY2025 Q4*"].end == date(2025, 12, 31)
+    assert by["FY2025 Q4*"].is_derived and by["FY2025 Q4*"].months == 3
+    assert by["FY2026 Q3"].fallback_recipe == ("minus", "FY2026 9M", "FY2026 6M")
+    assert by["FY2026 Q2"].fallback_recipe == ("minus", "FY2026 6M", "FY2026 3M")
+    assert by["FY2026 Q1"].fallback_recipe is None
+    assert (by["FY2026 9M"].kind, by["FY2026 9M"].months, by["FY2026 9M"].q) == ("ytd", 9, 3)
+    assert (by["FY2026 Q3"].kind, by["FY2026 Q3"].months) == ("quarter", 3)
+    ltm = by["LTM FY2026 Q3"]
+    assert ltm.recipe == ("ltm", "FY2025", "FY2026 9M", "FY2025 9M")
+    assert (ltm.kind, ltm.months, ltm.end, ltm.q, ltm.fy) == ("ltm", 12, date(2026, 9, 30), 3, 2026)
+    assert ltm.is_derived
+    assert [p.label for p in select_periods(annual, ps)][:3] == ["FY2024", "FY2025", "FY2025 Q1"]
+
+
+def test_no_q4_without_q3_and_no_ltm_without_prior_year():
+    annual = annual_periods(["FY2025"], {"FY2025": date(2025, 12, 31)})
+    ps = quarterly_periods([q("a", date(2025, 3, 31)), q("b", date(2025, 6, 30))],
+                           annual, 12, 31, q_years=3)
+    assert [p.label for p in ps] == ["FY2025 Q1", "FY2025 3M", "FY2025 Q2", "FY2025 6M"]

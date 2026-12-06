@@ -64,29 +64,44 @@ def _iter_forms(cik: int, arrays: dict):
         )
 
 
-def list_annual_filings(client, cik: int) -> list[Filing]:
-    """All 10-K / 10-K/A / 10-KT filings (recent + paginated), oldest report first."""
+ALL_FORMS = ("10-K", "10-K/A", "10-KT", "10-Q", "10-Q/A")
+
+
+def list_filings(client, cik: int, forms=ALL_FORMS) -> list[Filing]:
+    """Filings of the given forms (recent + paginated), oldest report first.
+
+    Raises for a 40-F/20-F filer that has no 10-K-family filing at all."""
     sub = client.get_json(SUBMISSIONS_URL.format(name=f"CIK{cik:010d}.json"))
     filings_block = sub["filings"]
     pages = [filings_block["recent"]]
     for f in filings_block.get("files", []):
         pages.append(client.get_json(SUBMISSIONS_URL.format(name=f["name"])))
 
-    annual: list[Filing] = []
+    wanted = set(forms)
+    found: list[Filing] = []
+    has_annual = False
     foreign_forms: list[str] = []
     for page in pages:
         for form, filing in _iter_forms(cik, page):
             if form in FOREIGN_ANNUAL_FORMS:
                 foreign_forms.append(form)
-            elif form in ANNUAL_FORMS and filing is not None:
-                annual.append(filing)
+                continue
+            if form in ANNUAL_FORMS and filing is not None:
+                has_annual = True
+            if form in wanted and filing is not None:
+                found.append(filing)
 
-    if not annual and foreign_forms:
+    if not has_annual and foreign_forms:
         raise UserFacingError(
             f"CIK {cik} files Form {foreign_forms[0]} (no US-GAAP XBRL statements); not supported."
         )
-    annual.sort(key=lambda f: (f.report_date, f.filing_date))
-    return annual
+    found.sort(key=lambda f: (f.report_date, f.filing_date))
+    return found
+
+
+def list_annual_filings(client, cik: int) -> list[Filing]:
+    """All 10-K / 10-K/A / 10-KT filings (recent + paginated), oldest report first."""
+    return list_filings(client, cik, forms=("10-K", "10-K/A", "10-KT"))
 
 
 def select_filings_by_fy(filings: list[Filing], n_years: int) -> dict[str, list[Filing]]:

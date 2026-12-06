@@ -21,6 +21,39 @@ class Filing:
 
 
 @dataclass(frozen=True)
+class Period:
+    end: date
+    months: int | None          # None = instant (BS); 3/6/9/12 for durations
+    label: str                  # "FY2025", "FY2026 Q3", "FY2026 9M", "FY2026 Q4*", "LTM FY2026 Q3"
+    kind: str                   # "annual" | "quarter" | "ytd" | "derived_q" | "ltm"
+    fy: int
+    q: int | None               # 1..4 for quarter/derived_q; the ytd's ending quarter for ytd; the latest quarter for ltm; None for annual
+    recipe: tuple | None = None # ("minus", label_a, label_b) | ("ltm", fy_label, ytd_label, ytd_prior_label) | None
+    fallback_recipe: tuple | None = None  # for "quarter" periods whose 3-month column may be absent (CF): ("minus", "FY2026 9M", "FY2026 6M"); None for Q1
+
+    @property
+    def is_derived(self) -> bool:
+        return self.kind in ("derived_q", "ltm")
+
+
+@dataclass
+class NoteRecord:
+    ticker: str
+    accession: str
+    form: str
+    filing_date: date
+    period_end: date
+    fy: int
+    q: int | None               # None for a 10-K
+    note_no: int                # 1-based order in the filing; 0 for MD&A / Risk factors
+    title: str
+    text: str
+    r_file_url: str
+    chars: int
+    truncated_in_workbook: bool = False
+
+
+@dataclass(frozen=True)
 class Column:
     end: date
     months: int | None      # None for instant (BS)
