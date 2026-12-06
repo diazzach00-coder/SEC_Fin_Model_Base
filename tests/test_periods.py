@@ -51,7 +51,7 @@ def test_quarterly_periods_labels_and_recipes():
     assert by["FY2025 Q4*"].is_derived and by["FY2025 Q4*"].months == 3
     assert by["FY2026 Q3"].fallback_recipe == ("minus", "FY2026 9M", "FY2026 6M")
     assert by["FY2026 Q2"].fallback_recipe == ("minus", "FY2026 6M", "FY2026 3M")
-    assert by["FY2026 Q1"].fallback_recipe is None
+    assert by["FY2026 Q1"].fallback_recipe == ("copy", "FY2026 3M")
     assert (by["FY2026 9M"].kind, by["FY2026 9M"].months, by["FY2026 9M"].q) == ("ytd", 9, 3)
     assert (by["FY2026 Q3"].kind, by["FY2026 Q3"].months) == ("quarter", 3)
     ltm = by["LTM FY2026 Q3"]

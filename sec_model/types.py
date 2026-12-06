@@ -29,7 +29,7 @@ class Period:
     fy: int
     q: int | None               # 1..4 for quarter/derived_q; the ytd's ending quarter for ytd; the latest quarter for ltm; None for annual
     recipe: tuple | None = None # ("minus", label_a, label_b) | ("ltm", fy_label, ytd_label, ytd_prior_label) | None
-    fallback_recipe: tuple | None = None  # for "quarter" periods whose 3-month column may be absent (CF): ("minus", "FY2026 9M", "FY2026 6M"); None for Q1
+    fallback_recipe: tuple | None = None  # for "quarter" periods whose 3-month column may be absent (CF): ("minus", "FY2026 9M", "FY2026 6M"); Q1: ("copy", "FY2026 3M")
 
     @property
     def is_derived(self) -> bool:

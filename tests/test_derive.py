@@ -83,7 +83,7 @@ def test_focus1_quarter_is_reads_3m_column_and_cf_quarter_is_ytd_difference():
     assert src.accession == f"{q3.accession}+{q2.accession}"        # 9M filing + 6M filing
     assert src.form == "derived" and src.r_url == ""
     assert src.filing_date == max(q2.filing_date, q3.filing_date)
-    assert src.scale_text == "derived: FY2026 9M − FY2026 6M"
+    assert src.scale_text == "derived: FY2026 9M - FY2026 6M"
     assert "FY2026 Q2" not in cf_d.sources
 
 
@@ -99,7 +99,8 @@ Q1, Q2, Q3 = date(2025, 3, 31), date(2025, 6, 30), date(2025, 9, 30)
 P = {
     "FY2024": Period(FYE_24, 12, "FY2024", "annual", 2024, None),
     "FY2025": Period(FYE_25, 12, "FY2025", "annual", 2025, None),
-    "FY2025 Q1": Period(Q1, 3, "FY2025 Q1", "quarter", 2025, 1),
+    "FY2025 Q1": Period(Q1, 3, "FY2025 Q1", "quarter", 2025, 1,
+                        fallback_recipe=("copy", "FY2025 3M")),
     "FY2025 3M": Period(Q1, 3, "FY2025 3M", "ytd", 2025, 1),
     "FY2025 Q2": Period(Q2, 3, "FY2025 Q2", "quarter", 2025, 2,
                         fallback_recipe=("minus", "FY2025 6M", "FY2025 3M")),
@@ -164,7 +165,7 @@ def test_focus2_q4_is_fy_minus_9m_for_every_money_row():
     s = d.sources["FY2025 Q4*"]
     assert (s.accession, s.form) == ("K-2025+Q-3", "derived")
     assert s.filing_date == date(2026, 2, 20)
-    assert s.scale_text == "derived: FY2025 − FY2025 9M"
+    assert s.scale_text == "derived: FY2025 - FY2025 9M"
 
 
 def test_non_additive_rows_are_not_subtracted():
@@ -189,8 +190,7 @@ def test_cf_quarter_fallbacks_q1_copies_3m_q2_q3_subtract():
         (200.0, 250.0, 250.0, 250.0)
     gone = by_label(d, "Gone")
     assert gone["FY2025 Q3"] is None and gone["FY2025 Q4*"] == 3.0   # missing 6M -> None
-    assert d.sources["FY2025 Q1"].accession == "Q-1"
-    assert d.sources["FY2025 Q1"].scale_text == "derived: = FY2025 3M"
+    assert d.sources["FY2025 Q1"] == SOURCES_2025["FY2025 3M"]       # copied verbatim
     assert d.sources["FY2025 Q2"].accession == "Q-2+Q-1"
     assert d.sources["FY2025 Q3"].accession == "Q-3+Q-2"
 
@@ -249,7 +249,7 @@ def test_ltm_is_fy_plus_ytd_minus_prior_ytd():
     ltm = d.sources["LTM FY2026 Q3"]
     assert ltm.accession == "K-2025+Q-26+Q-3"
     assert ltm.filing_date == date(2026, 10, 30) and ltm.form == "derived"
-    assert ltm.scale_text == "derived: FY2025 + FY2026 9M − FY2025 9M"
+    assert ltm.scale_text == "derived: FY2025 + FY2026 9M - FY2025 9M"
 
 
 def test_ltm_balance_sheet_copies_the_latest_quarter():
@@ -427,3 +427,19 @@ def test_discrete_cash_roll_passes_on_a_consistent_derived_set():
     assert [(r.fy, r.status) for r in res] == [("FY2025 Q1", "SKIP"), ("FY2025 Q2", "PASS"),
                                                ("FY2025 Q3", "PASS"), ("FY2025 Q4*", "PASS")]
     assert "FY2024" in res[0].note                           # Q1 opening: no FY2024 close here
+
+
+def test_scale_text_is_ascii():
+    d = fill_derived(is_2025())
+    for s in d.sources.values():
+        s.scale_text.encode("cp1252")
+        assert s.scale_text.isascii()
+
+
+def test_quarter_without_fallback_recipe_is_not_filled():
+    # The copy for Q1 comes from its fallback_recipe, not from a label built in derive.
+    p1 = Period(Q1, 3, "FY2025 Q1", "quarter", 2025, 1)
+    s = mstmt("CF", [mrow("OCF", {"FY2025 Q1": None, "FY2025 3M": 200.0})],
+              [p1, P["FY2025 3M"]], {"FY2025 3M": SOURCES_2025["FY2025 3M"]})
+    d = fill_derived(s)
+    assert by_label(d, "OCF")["FY2025 Q1"] is None and "FY2025 Q1" not in d.sources

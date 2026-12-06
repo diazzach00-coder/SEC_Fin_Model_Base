@@ -4,7 +4,7 @@
 - ``ltm``: recipe ``("ltm", "FY2025", "FY2026 9M", "FY2025 9M")`` -> FY + YTD - prior YTD.
 - ``quarter``: a cell the merge left None (no 3-month column: every 10-Q cash flow, and an
   income statement filed without one) uses the period's ``fallback_recipe``
-  (Q3 = 9M - 6M); Q1 has none and copies the 3M year-to-date (Q1 == 3M).
+  (Q3 = 9M - 6M; Q1's is ``("copy", "FY2026 3M")``: value and source copied verbatim).
 - Balance sheets are instants: Q4* copies the 10-K balance sheet (the recipe's first
   label) and the LTM copies the latest quarter's; quarters already have theirs.
 
@@ -17,9 +17,11 @@ ending cash (Q4*: FY ending / 9M ending); for ``ltm(fy, ytd, prior)`` ending = y
 and beginning = prior's ending. They are the rows the ``CFBeginningCash`` /
 ``CFEndingCash`` concepts resolve to when a mapping is passed, else the rows with a cash
 tag whose label reads "beginning" / "end of (the) period|year"; like every derived cell they
-are filled only when each component period has a source. Provenance is per period: ``sources[label]`` becomes a ``SourceRec`` with
-form ``"derived"`` and the component periods' accessions joined by ``+`` (recipe order,
-duplicates dropped), set only when every component period has a source.
+are filled only when each component period has a source. Provenance is per period:
+``sources[label]`` becomes a ``SourceRec`` with form ``"derived"``, the component periods'
+accessions joined by ``+`` (recipe order, duplicates dropped) and an ASCII ``scale_text``
+("derived: FY2025 - FY2025 9M"), set only when every component period has a source; a
+``("copy", label)`` recipe of the period itself copies that period's source verbatim.
 """
 import re
 from dataclasses import replace
@@ -79,9 +81,9 @@ def _parts(recipe: tuple) -> tuple[str, list[str]]:
 
 def _describe(op: str, labels: list[str]) -> str:
     if op == "minus":
-        return f"derived: {labels[0]} − {labels[1]}"
+        return f"derived: {labels[0]} - {labels[1]}"
     if op == "ltm":
-        return f"derived: {labels[0]} + {labels[1]} − {labels[2]}"
+        return f"derived: {labels[0]} + {labels[1]} - {labels[2]}"
     return f"derived: = {labels[0]}"
 
 
@@ -122,11 +124,8 @@ def _plan(stmt: MergedStatement, period: Period, labels: set[str]) -> tuple | No
         return None
     if period.kind in ("derived_q", "ltm") and period.recipe:
         return period.recipe, True
-    if period.kind == "quarter":
-        if period.fallback_recipe:
-            return period.fallback_recipe, False
-        if period.q == 1:
-            return ("copy", f"FY{period.fy} 3M"), False
+    if period.kind == "quarter" and period.fallback_recipe:
+        return period.fallback_recipe, False
     return None
 
 
@@ -164,7 +163,9 @@ def fill_derived(stmt: MergedStatement, *, mapping: dict | None = None) -> Merge
             filled = filled or v is not None
         # A quarter that had a reported 3-month column keeps that filing as its source.
         if every_cell or (filled and period.label not in stmt.sources):
-            rec = _source(stmt, op, parts)
+            own = recipe is period.recipe or recipe is period.fallback_recipe
+            rec = (stmt.sources.get(parts[0]) if op == "copy" and own
+                   else _source(stmt, op, parts))
             if rec is not None:
                 sources[period.label] = rec
     return replace(stmt, rows=rows, sources=sources)

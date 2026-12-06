@@ -370,7 +370,7 @@ Q_PERIODS = ([Period(date(2024, 12, 31), 12, "FY2024", "annual", 2024, None),
              + [p for q in (1, 2, 3) for p in (
                  Period(_E[q], 3, f"FY2025 Q{q}", "quarter", 2025, q,
                         fallback_recipe=(("minus", f"FY2025 {3 * q}M", f"FY2025 {3 * q - 3}M")
-                                         if q > 1 else None)),
+                                         if q > 1 else ("copy", "FY2025 3M"))),
                  Period(_E[q], 3 * q, f"FY2025 {3 * q}M", "ytd", 2025, q))]
              + [Period(date(2025, 12, 31), 3, "FY2025 Q4*", "derived_q", 2025, 4,
                        recipe=("minus", "FY2025", "FY2025 9M"))])

@@ -44,7 +44,7 @@ def quarterly_periods(tenq: list[Filing], annual: list[Period], fye_month: int,
             if (fy, qn) not in ends:
                 continue
             ytd_label, prev = f"FY{fy} {3 * qn}M", f"FY{fy} {3 * (qn - 1)}M"
-            fallback = ("minus", ytd_label, prev) if qn > 1 else None
+            fallback = ("minus", ytd_label, prev) if qn > 1 else ("copy", ytd_label)
             out.append(Period(ends[(fy, qn)], 3, f"FY{fy} Q{qn}", "quarter", fy, qn,
                               fallback_recipe=fallback))
             out.append(Period(ends[(fy, qn)], 3 * qn, ytd_label, "ytd", fy, qn))
