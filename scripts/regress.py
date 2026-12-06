@@ -26,6 +26,15 @@ the latest year.
 the DCF value per share / unit (perpetuity / exit) for eyeballing. ``--cik TICKER=CIK`` builds a
 ticker with a CIK override. ``KNOWN_FAILURES`` lists documented failures: reported as
 KNOWN and not counted in the exit code while the failure text still matches.
+
+``--quarters N`` (default 0 = today's annual build) builds N fiscal years of quarterly
+history with notes and companions and asserts, in addition: every year-to-date period has
+IS, BS and CF values; a derived Q4* for every fiscal year with a 10-K and a 9M 10-Q; an LTM
+period when the latest quarter ends after the latest fiscal year (IS values present); at
+least 5 notes per 10-K and 3 per 10-Q; Facts and Notes sheets with rows; and, for OKE, the
+"deleveraging" join: the quarter with the largest total-debt decrease on the balance sheet
+(``deleveraging_join``) has at least one Notes row whose title matches debt|credit|liquidity.
+Other tickers report the join as a NOTE.
 """
 import argparse
 import logging
@@ -65,6 +74,10 @@ KNOWN_FAILURES = {"XOM": "No 10-K filings found for XOM"}
 # debt and the INT_RATE range is reported as a NOTE instead of asserted. (The model is not
 # built for banks; JPM is in the list to show the build does not assume an industrial IS.)
 BANKS = {"JPM"}
+# --quarters assertions
+MIN_NOTES = {"10-K": 5, "10-Q": 3}
+DEBT_LINE_RE = re.compile(r"debt|borrowing|commercial paper|notes payable", re.I)
+DEBT_NOTE_RE = re.compile(r"debt|credit|liquidity", re.I)
 XL_ERRORS = {-2146826288: "#NULL!", -2146826281: "#DIV/0!", -2146826273: "#VALUE!",
              -2146826265: "#REF!", -2146826259: "#NAME?", -2146826252: "#NUM!",
              -2146826246: "#N/A"}
@@ -88,6 +101,8 @@ class Row:
     notes: list = field(default_factory=list)
     vpu: str = ""
     known: bool = False
+    quarters: str = ""       # "10-Qs/quarterly periods" with --quarters
+    n_notes: int = 0
 
     @property
     def status(self) -> str:
@@ -107,6 +122,121 @@ def scan_ref_errors(path: Path) -> tuple[list[str], str | None]:
                 if isinstance(c.value, str) and "#REF!" in c.value:
                     hits.append(f"{ws.title}!{c.coordinate}")
     return hits, None
+
+
+def sheet_row_counts(path: Path, names: list[str]) -> dict[str, int]:
+    """Data rows (header excluded) of each named sheet; a sheet that is absent counts 0."""
+    wb = openpyxl.load_workbook(path, read_only=True)
+    out = {}
+    for name in names:
+        if name not in wb.sheetnames:
+            out[name] = 0
+            continue
+        n = sum(1 for row in wb[name].iter_rows(min_row=2, values_only=True)
+                if any(v is not None for v in row))
+        out[name] = n
+    wb.close()
+    return out
+
+
+def _has_values(stmt, label: str) -> bool:
+    return any(r.values.get(label) is not None for r in stmt.rows if not r.is_abstract)
+
+
+def quarterly_failures(res, path: Path) -> tuple[list[str], list[str]]:
+    """(assertion failures, informational notes) for a ``--quarters`` build (see module doc)."""
+    bad, notes = [], []
+    periods = list(res.periods)
+    annual = [p for p in periods if p.kind == "annual"]
+    for p in periods:
+        if p.kind == "ytd":
+            for st in STYPES:
+                if not _has_values(res.statements[st], p.label):
+                    bad.append(f"ytd period {p.label} has no {st} values")
+    full_years = ({p.fy for p in periods if p.kind == "ytd" and p.q == 3}
+                  & {p.fy for p in annual})
+    q4_years = {p.fy for p in periods if p.kind == "derived_q"}
+    for fy in sorted(full_years - q4_years):
+        bad.append(f"no derived Q4* for FY{fy} although the 10-K and the 9M 10-Q are present")
+    for p in periods:
+        if p.kind == "derived_q":
+            for st in ("IS", "CF"):
+                if not _has_values(res.statements[st], p.label):
+                    bad.append(f"derived {p.label} has no {st} values")
+    quarters = [p for p in periods if p.kind in ("quarter", "ytd")]
+    if quarters and annual:
+        latest_q, latest_a = max(p.end for p in quarters), max(p.end for p in annual)
+        ltm = [p for p in periods if p.kind == "ltm"]
+        if latest_q <= latest_a:
+            notes.append(f"LTM = FY: the latest filing is the 10-K ({latest_a})")
+        elif not ltm:
+            bad.append(f"no LTM period although the latest quarter ({latest_q}) ends after "
+                       f"the latest fiscal year ({latest_a})")
+        else:
+            if not _has_values(res.statements["IS"], ltm[-1].label):
+                bad.append(f"{ltm[-1].label} has no IS values")
+            notes.append(f"{ltm[-1].label} present (recipe {' '.join(ltm[-1].recipe[1:])})")
+    elif not quarters:
+        bad.append("no quarterly periods")
+    for f in res.filings_rows:
+        kind = "10-K" if str(f["form"]).upper().startswith("10-K") else "10-Q"
+        if f["notes_count"] < MIN_NOTES[kind]:
+            bad.append(f"{kind} {f['accession']} has {f['notes_count']} notes (< {MIN_NOTES[kind]})")
+    for name, n in sheet_row_counts(path, ["Facts", "Notes"]).items():
+        if n <= 0:
+            bad.append(f"{name} sheet has no rows")
+    return bad, notes
+
+
+@dataclass
+class DebtDrop:
+    period_end: str
+    fy: int
+    q: int | None
+    change: float
+    totals: dict           # period_end (ISO) -> total debt
+    notes: list            # NoteRecords of that fiscal year + quarter with a matching title
+
+    def __str__(self) -> str:
+        when = f"FY{self.fy}" + (f" Q{self.q}" if self.q else "")
+        return (f"largest total-debt decrease {self.change:,.0f} to {self.period_end} ({when}); "
+                f"{len(self.notes)} matching note{'' if len(self.notes) == 1 else 's'}: "
+                + ", ".join(n.title for n in self.notes))
+
+
+def deleveraging_join(facts_rows: list, notes: list) -> DebtDrop | None:
+    """The Claude-in-Excel style join: total debt per balance-sheet period end (one value
+    per line and period end, reported before derived; lines whose label matches
+    ``DEBT_LINE_RE``), the largest decrease between consecutive period ends, and the Notes
+    rows of that fiscal year and quarter whose title matches ``DEBT_NOTE_RE`` and whose text
+    is non-empty. None without two period ends, debt lines or a decrease."""
+    per_end: dict[str, dict[str, float]] = {}
+    source: dict[str, dict[str, str]] = {}
+    meta: dict[str, tuple] = {}
+    for f in facts_rows:
+        if f.get("statement") != "BS" or f.get("value") is None:
+            continue
+        if not DEBT_LINE_RE.search(f.get("label") or ""):
+            continue
+        end = str(f["period_end"])[:10]
+        reported = f.get("source") == "reported"
+        lines, src = per_end.setdefault(end, {}), source.setdefault(end, {})
+        if f["line_key"] not in lines or (reported and src[f["line_key"]] != "reported"):
+            lines[f["line_key"]] = float(f["value"])
+            src[f["line_key"]] = f.get("source")
+        if end not in meta or reported:
+            meta[end] = (f.get("fiscal_year"), f.get("fiscal_quarter"))
+    ends = sorted(per_end)
+    if len(ends) < 2:
+        return None
+    totals = {e: sum(per_end[e].values()) for e in ends}
+    change, end = min((totals[b] - totals[a], b) for a, b in zip(ends, ends[1:]))
+    if change >= 0:
+        return None
+    fy, q = meta[end]
+    rows = [n for n in notes if n.fy == fy and n.q == q and DEBT_NOTE_RE.search(n.title)
+            and n.text.strip()]
+    return DebtDrop(end, fy, q, change, totals, rows)
 
 
 def _first(v):
@@ -222,12 +352,14 @@ def excel_check(path: Path) -> tuple[str, list[str]]:
 
 
 def run_one(ticker: str, ua: str, years: int, out_dir: Path, min_years: int,
-            verbose: bool, cik: int | None = None, excel: bool = False) -> Row:
+            verbose: bool, cik: int | None = None, excel: bool = False,
+            quarters: int = 0) -> Row:
     row = Row(ticker)
     progress = (lambda m: print(f"    [{ticker}] {m}", flush=True)) if verbose else (lambda m: None)
     t0 = time.perf_counter()
     try:
-        res = build(ticker, ua, n_years=years, progress=progress, cik_override=cik)
+        res = build(ticker, ua, n_years=years, progress=progress, cik_override=cik,
+                    q_years=quarters, notes=quarters > 0, companions=quarters > 0)
     except UserFacingError as e:
         row.secs = time.perf_counter() - t0
         row.note = str(e)
@@ -279,6 +411,23 @@ def run_one(ticker: str, ua: str, years: int, out_dir: Path, min_years: int,
         row.failures.append(f"openpyxl.load_workbook failed: {load_err}")
     if refs:
         row.failures.append(f"#REF! in {len(refs)} cells: " + ", ".join(refs[:8]))
+    if quarters > 0:
+        n_q = sum(1 for p in res.periods if p.kind != "annual")
+        n_10q = sum(1 for f in res.filings_rows if str(f["form"]).upper().startswith("10-Q"))
+        row.quarters, row.n_notes = f"{n_10q}/{n_q}", len(res.notes)
+        qf, qn = quarterly_failures(res, path)
+        row.failures.extend(f"quarterly: {f}" for f in qf)
+        row.notes.extend(qn)
+        join = deleveraging_join(res.facts_rows, res.notes)
+        text = str(join) if join else "no total-debt decrease between balance-sheet dates"
+        if ticker == "OKE" and not (join and join.notes):
+            row.failures.append(f"deleveraging join: {text}")
+        else:
+            row.notes.append(f"deleveraging join: {text}")
+        for w in res.warnings[:5]:
+            row.notes.append(f"notes warning: {w}")
+        if len(res.warnings) > 5:
+            row.notes.append(f"... {len(res.warnings) - 5} more notes warnings")
     if excel:
         try:
             row.vpu, xl_errors = excel_check(path)
@@ -299,7 +448,9 @@ def line(r: Row) -> str:
     return (f"{r.ticker:<5} {r.status:<4} {r.n_years:>2}y {r.years:<13} {r.currency:<3} "
             f"stmts {r.stmts:<5} P/W/F/S {c.get('PASS', 0)}/{c.get('WARN', 0)}/"
             f"{c.get('FAIL', 0)}/{c.get('SKIP', 0)}  cov {len(r.coverage)}  bal {bal}  "
-            f"{r.secs:6.1f}s  {r.kb} KB" + (f"  value/unit {r.vpu}" if r.vpu else "")
+            f"{r.secs:6.1f}s  {r.kb} KB"
+            + (f"  10-Q/qp {r.quarters}  notes {r.n_notes}" if r.quarters else "")
+            + (f"  value/unit {r.vpu}" if r.vpu else "")
             + (f"  ({r.note})" if r.note else ""))
 
 
@@ -315,6 +466,9 @@ def main(argv=None) -> int:
                     help="build TICKER with a CIK override (repeatable)")
     ap.add_argument("--excel", action="store_true",
                     help="recalculate in Excel (COM): assert no error cells, print value/unit")
+    ap.add_argument("--quarters", type=int, default=0, metavar="N",
+                    help="fiscal years of quarterly history (10-Qs, notes, companions); "
+                         "0 = annual only (default)")
     args = ap.parse_args(argv)
 
     if hasattr(sys.stdout, "reconfigure"):
@@ -328,7 +482,7 @@ def main(argv=None) -> int:
     rows = []
     for t in [t.strip().upper() for t in args.tickers]:
         r = run_one(t, args.ua, args.years, args.out, args.min_years, args.verbose,
-                    ciks.get(t), args.excel)
+                    ciks.get(t), args.excel, quarters=args.quarters)
         expected = KNOWN_FAILURES.get(t) if t not in ciks else None
         if expected and r.failures and all(expected in f for f in r.failures):
             r.known = True
