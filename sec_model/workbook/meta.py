@@ -26,8 +26,12 @@ class CoverInfo:
                              "XBRL companyfacts API used only for cross-checks.")
     sheet_names: list[str] = field(default_factory=list)
     check_counts: dict[str, int] = field(default_factory=dict)
-    filings: list[tuple] = field(default_factory=list)   # (fy, form, accession, filing_date)
+    filings: list[tuple] = field(default_factory=list)   # (fy, form, accession, filing_date[, quarter])
     entity_type: str = "corporation"           # "corporation" | "partnership"
+    # Quarterly-aware builds only (None = today's annual Cover, unchanged):
+    quarterly_window: str | None = None        # "FY2024–FY2026 Q3" or "none"
+    notes_count: int | None = None             # notes captured
+    sheet_notes: dict[str, str] = field(default_factory=dict)   # sheet -> index description
 
 
 ENTITY_TYPE_TEXT = {"corporation": "Corporation",
@@ -62,15 +66,24 @@ def write_cover(wb, info: CoverInfo):
                  ("Data source", info.data_source_note)]:
         _kv(ws, r, k, v)
         r += 1
+    if info.quarterly_window is not None:
+        _kv(ws, r, "Quarterly window", info.quarterly_window)
+        r += 1
+    if info.notes_count is not None:
+        _kv(ws, r, "Notes captured", info.notes_count)
+        r += 1
 
     r += 1
-    _section(ws, r, "Filing per fiscal year", 6)
+    with_q = any(len(f) > 4 for f in info.filings)
+    _section(ws, r, "Filings used" if with_q else "Filing per fiscal year", 6)
     r += 1
-    S.header_row(ws, r, ["FY", "Form", "Accession", "Filing date"], 2)
-    for fy, form, accession, fdate in info.filings:
+    S.header_row(ws, r, ["FY", "Form", "Accession", "Filing date"]
+                 + (["Fiscal quarter"] if with_q else []), 2)
+    for fy, form, accession, fdate, *rest in info.filings:
         r += 1
         for i, v in enumerate([fy, form, accession,
-                               fdate.isoformat() if hasattr(fdate, "isoformat") else fdate]):
+                               fdate.isoformat() if hasattr(fdate, "isoformat") else fdate]
+                              + (list(rest[:1]) if with_q else [])):
             ws.cell(r, 2 + i, v).font = S.FONT_BASE
             ws.cell(r, 2 + i).alignment = Alignment(horizontal="left")
 
@@ -94,6 +107,8 @@ def write_cover(wb, info: CoverInfo):
         c = ws.cell(r, 2, name)
         c.font = S.FONT_LINK
         c.hyperlink = Hyperlink(ref=c.coordinate, location=f"'{name}'!A1", display=name)
+        if name in info.sheet_notes:
+            ws.cell(r, 3, info.sheet_notes[name]).font = S.FONT_BASE
     return ws
 
 

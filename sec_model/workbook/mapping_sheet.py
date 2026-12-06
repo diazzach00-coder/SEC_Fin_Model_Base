@@ -1,9 +1,17 @@
-"""Mapping sheet: one row per concept; value cells INDEX/MATCH off an editable key block."""
-from openpyxl.styles import Alignment
+"""Mapping sheet: one row per concept; value cells INDEX/MATCH off an editable key block.
+
+One value column and one key column per period label (annual first, then the quarterly
+periods); each value formula reads that period's column on the As-Reported sheet
+(`asreported.period_columns`), so a derived As-Reported cell flows through live.
+"""
+from openpyxl.styles import Alignment, Font
 
 from sec_model.concepts import CONCEPTS
 from sec_model.types import MergedStatement
 from . import styles as S
+from .asreported import period_columns
+
+_FONT_HEADER_DERIVED = Font(name=S.FONT_NAME, size=10, bold=True, italic=True)
 
 SHEET_NAME = "Mapping"
 
@@ -20,16 +28,21 @@ def _sheet_for(cv, concept, statements: dict[str, MergedStatement]) -> str:
 
 
 def write_mapping(wb, mapping: dict, stmt_sheets: dict[str, str],
-                  statements: dict[str, MergedStatement], fy_labels: list[str],
+                  statements: dict[str, MergedStatement], labels: list[str],
                   concepts=None) -> dict:
     """Write the Mapping sheet.
 
     ``stmt_sheets``: stype -> As-Reported sheet name; ``statements``: stype -> MergedStatement
-    (column of each FY on its sheet is derived from the statement's own ``fy_labels``).
-    Returns {"rows": {concept: row}, "value_cols": {fy: col}, "key_cols": {fy: col}}.
+    (column of each period on its sheet is `asreported.period_columns` of the statement).
+    ``labels``: every period label in sheet order, annual first (the old call passes the
+    fiscal-year labels). Status and statement come from the latest ANNUAL label.
+    Returns {"rows": {concept: row}, "value_cols": {label: col}, "key_cols": {label: col}}.
     """
     concepts = CONCEPTS if concepts is None else concepts
     ws = S.get_sheet(wb, SHEET_NAME)
+    fy_labels = list(labels)
+    kinds = {p.label: p.kind for st in statements.values() for p in st.periods}
+    src_cols = {stype: period_columns(st) for stype, st in statements.items()}
     n = len(fy_labels)
     value_cols = {fy: S.DSC + i for i, fy in enumerate(fy_labels)}
     spacer = S.DSC + n
@@ -40,6 +53,10 @@ def write_mapping(wb, mapping: dict, stmt_sheets: dict[str, str],
     S.header_row(ws, 4, ["Concept", "Status", "Statement"], 1)
     S.header_row(ws, 4, list(fy_labels), S.DSC)
     S.header_row(ws, 4, [f"Key {fy}" for fy in fy_labels], spacer + 1)
+    for fy in fy_labels:
+        if kinds.get(fy) in ("derived_q", "ltm"):
+            ws.cell(4, value_cols[fy]).font = _FONT_HEADER_DERIVED
+            ws.cell(4, key_cols[fy]).font = _FONT_HEADER_DERIVED
     S.header_row(ws, 4, ["Tag (latest)", "Label (latest)"], tag_col)
     S.set_widths(ws, {"A": 26, "B": 11, "C": 18, spacer: 3, tag_col: 40, label_col: 48})
     for c in list(value_cols.values()):
@@ -48,7 +65,8 @@ def write_mapping(wb, mapping: dict, stmt_sheets: dict[str, str],
         S.set_widths(ws, {c: 24})
     ws.freeze_panes = "D5"
 
-    latest = fy_labels[-1] if fy_labels else None
+    annual = [fy for fy in fy_labels if kinds.get(fy, "annual") == "annual"]
+    latest = annual[-1] if annual else (fy_labels[-1] if fy_labels else None)
     rows: dict[str, int] = {}
     for r, concept in enumerate(concepts, start=5):
         rows[concept.name] = r
@@ -78,9 +96,10 @@ def write_mapping(wb, mapping: dict, stmt_sheets: dict[str, str],
             kcell.font = S.FONT_INPUT
             if cv is not None and cv.row_key is not None:
                 kcell.value = cv.row_key
-            if stmt is None or sheet is None or fy not in stmt.fy_labels:
-                continue                          # no source statement/year: no formula
-            sc = S.col(S.DSC + stmt.fy_labels.index(fy))
+            src_col = src_cols[stype].get(fy) if stmt is not None else None
+            if sheet is None or src_col is None:
+                continue                          # no source statement/period: no formula
+            sc = S.col(src_col)
             sign = "-" if concept.sign * (cv.sign if cv is not None else 1) == -1 else ""
             ref = (f"INDEX('{sheet}'!{sc}:{sc}, "
                    f"MATCH({kcell.coordinate}, '{sheet}'!$A:$A, 0))")

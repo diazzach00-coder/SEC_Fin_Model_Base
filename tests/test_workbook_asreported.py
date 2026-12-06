@@ -1,14 +1,18 @@
+import re
 from datetime import date
 from io import BytesIO
 
 import pytest
 from openpyxl import Workbook, load_workbook
 
+from oke_build import OKE_REV, quarterly
 from sec_model.concepts import CONCEPTS, Concept
 from sec_model.types import (CheckResult, ConceptValue, MergedRow, MergedStatement,
                              SourceRec)
 from sec_model.workbook import styles as S
-from sec_model.workbook.asreported import SHEET_NAMES, unit_note, write_as_reported
+from sec_model.workbook.asreported import (LEGEND, SHEET_NAMES, derived_formula,
+                                           is_derived_cell, period_columns, unit_note,
+                                           write_as_reported)
 from sec_model.workbook.inputs_sheets import unit_for
 from sec_model.workbook.mapping_sheet import write_mapping
 from sec_model.workbook.meta import CoverInfo, write_checks, write_cover, write_sources
@@ -336,3 +340,150 @@ def test_mapping_sheet_applies_per_year_cell_sign():
     ws, r = wb["Mapping"], info["rows"][c.name]
     assert ',"",INDEX(' in ws.cell(r, info["value_cols"]["FY2023"]).value
     assert ',"",-INDEX(' in ws.cell(r, info["value_cols"]["FY2024"]).value
+
+
+# ---- period-aware As-Reported / Mapping (OKE 10-K FY2025 + 10-Q FY2026 Q3) ---------------
+
+
+@pytest.fixture(scope="module")
+def okeq():
+    return quarterly()
+
+
+def _ar_sheets(b):
+    wb = Workbook()
+    rows = {st: write_as_reported(wb, b.statements[st], SHEET_NAMES[st], "corporation",
+                                  b.mapping) for st in ("IS", "BS", "CF")}
+    buf = BytesIO()
+    wb.save(buf)
+    return load_workbook(BytesIO(buf.getvalue())), rows
+
+
+def test_as_reported_quarterly_layout(okeq):
+    wb, rows = _ar_sheets(okeq)
+    ws = wb["IS (As Reported)"]
+    assert ws["B4"].value == LEGEND
+    assert LEGEND == ("* derived: Q4 = FY − 9M; discrete quarters = YTD differences; "
+                      "LTM = FY + YTD − prior YTD")
+    hdr = [ws.cell(5, c).value for c in range(1, 13)]
+    assert hdr == ["Key", "Line item", "Unit", "FY2024", "FY2025", None, "FY2025 Q3",
+                   "FY2025 9M", "FY2025 Q4*", "FY2026 Q3", "FY2026 9M", "LTM FY2026 Q3"]
+    assert ws.column_dimensions["F"].width == 2                 # the divider
+    assert ws["I5"].font.italic and ws["L5"].font.italic       # Q4*, LTM
+    assert not ws["H5"].font.italic and not ws["G5"].font.italic   # ytd, quarter
+    assert ws.freeze_panes == "D6"
+    assert period_columns(okeq.statements["IS"]) == {
+        "FY2024": 4, "FY2025": 5, "FY2025 Q3": 7, "FY2025 9M": 8, "FY2025 Q4*": 9,
+        "FY2026 Q3": 10, "FY2026 9M": 11, "LTM FY2026 Q3": 12}
+    r = rows["IS"][OKE_REV]
+    assert ws.cell(r, 10).value == 12455.0                      # filed 3-month column
+    assert ws.cell(r, 10).font.color.rgb.endswith("0000FF")
+    assert ws.cell(r, 9).value == f'=IF(OR(E{r}="",H{r}=""),"",N(E{r})-N(H{r}))'
+    assert ws.cell(r, 12).value == f'=IF(OR(E{r}="",K{r}="",H{r}=""),"",N(E{r})+N(K{r})-N(H{r}))'
+    assert ws.cell(r, 9).font.color.rgb.endswith("000000")
+    # Shares / per-share rows are blank in subtracted columns; BS Q4* copies the FY column.
+    eps = next(row for row in okeq.statements["IS"].rows if row.unit == "perunit")
+    assert ws.cell(rows["IS"][eps.key], 9).value is None
+    bs = wb["BS (As Reported)"]
+    ra = rows["BS"]["us-gaap_Assets"]
+    assert bs.cell(ra, 9).value == f'=IF(E{ra}="","",E{ra})'
+    assert bs.cell(ra, 12).value == f'=IF(J{ra}="","",J{ra})'   # LTM = the latest quarter
+    # The CF has no 6M year-to-date: its discrete Q3 columns stay blank.
+    cf = wb["CF (As Reported)"]
+    assert all(cf.cell(r, 10).value is None for r in range(6, cf.max_row + 1))
+
+
+def test_as_reported_annual_only_layout_unchanged():
+    wb = Workbook()
+    write_as_reported(wb, _is(), SHEET_NAMES["IS"])
+    ws = wb["IS (As Reported)"]
+    assert ws["D4"].value == "FY2023" and ws["B4"].value == "Line item"
+    assert ws.max_column == 5 and ws.freeze_panes == "D5"
+    assert not any(c.value == LEGEND for row in ws.iter_rows() for c in row)
+
+
+_REF = r"([A-Z]+\d+)"
+_COPY = re.compile(rf'=IF\({_REF}="","",\1\)')
+_MINUS = re.compile(rf'=IF\(OR\({_REF}="",{_REF}=""\),"",N\(\1\)-N\(\2\)\)')
+_LTM = re.compile(rf'=IF\(OR\({_REF}="",{_REF}="",{_REF}=""\),"",N\(\1\)\+N\(\2\)-N\(\3\)\)')
+
+
+def _eval(ws, coord):
+    """Evaluate a cell the way Excel would, for the three derived-cell formula shapes."""
+    v = ws[coord].value
+    if not (isinstance(v, str) and v.startswith("=")):
+        return "" if v is None else v
+    if m := _COPY.fullmatch(v):
+        return _eval(ws, m.group(1))
+    if m := _MINUS.fullmatch(v):
+        a, b = (_eval(ws, x) for x in m.groups())
+        return "" if "" in (a, b) else a - b
+    if m := _LTM.fullmatch(v):
+        f, y, p = (_eval(ws, x) for x in m.groups())
+        return "" if "" in (f, y, p) else f + y - p
+    raise AssertionError(f"unexpected formula {v}")
+
+
+def test_writer_formulas_agree_with_fill_derived(okeq):
+    wb, rows = _ar_sheets(okeq)
+    ws = wb["IS (As Reported)"]
+    r = rows["IS"][OKE_REV]
+    rev = next(row for row in okeq.statements["IS"].rows if row.key == OKE_REV).values
+    # Q4* = FY2025 (E) - FY2025 9M (H): the referenced cells are the filed numbers.
+    assert (ws[f"E{r}"].value, ws[f"H{r}"].value) == (33629.0, 24564.0)
+    assert _eval(ws, f"I{r}") == ws[f"E{r}"].value - ws[f"H{r}"].value == rev["FY2025 Q4*"] == 9065.0
+    assert _eval(ws, f"L{r}") == rev["LTM FY2026 Q3"] == 43187.0
+    # CF cash balance copies: Q4* beginning = the 9M ending cash (another row's cell).
+    cf = wb["CF (As Reported)"]
+    begin = rows["CF"]["us-gaap_CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"]
+    end_a = rows["CF"]["us-gaap_CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"
+                       "|Cash and cash equivalents at end of period (a)"]
+    assert cf.cell(begin, 9).value == f'=IF(H{end_a}="","",H{end_a})'
+    assert _eval(cf, f"I{begin}") == 1199.0
+    # Every derived cell of every statement evaluates to fill_derived's number.
+    n = 0
+    for st in ("IS", "BS", "CF"):
+        stmt, sheet = okeq.statements[st], wb[SHEET_NAMES[st]]
+        cols = period_columns(stmt)
+        for row in stmt.rows:
+            for p in stmt.periods:
+                if not is_derived_cell(stmt, row, p):
+                    continue
+                got = _eval(sheet, f"{S.col(cols[p.label])}{rows[st][row.key]}")
+                want = row.values.get(p.label)
+                assert got == ("" if want is None else want), (st, row.key, p.label)
+                n += want is not None
+    assert n > 100
+
+
+def test_derived_formula_blank_when_a_component_period_is_absent(okeq):
+    stmt = okeq.statements["CF"]
+    p = next(p for p in stmt.periods if p.label == "FY2026 Q3")
+    row = next(r for r in stmt.rows if not r.is_abstract and r.unit == "money")
+    assert p.fallback_recipe == ("minus", "FY2026 9M", "FY2026 6M")
+    assert derived_formula(stmt, row, p, period_columns(stmt),
+                           {r.key: i for i, r in enumerate(stmt.rows, start=6)},
+                           (set(), set())) is None
+
+
+def test_mapping_per_period_columns(okeq):
+    wb = Workbook()
+    for st in ("IS", "BS", "CF"):
+        write_as_reported(wb, okeq.statements[st], SHEET_NAMES[st], "corporation", okeq.mapping)
+    labels = [p.label for p in okeq.periods]
+    info = write_mapping(wb, okeq.mapping, dict(SHEET_NAMES), okeq.statements, labels)
+    ws = wb["Mapping"]
+    assert list(info["value_cols"]) == labels
+    assert info["value_cols"]["FY2024"] == 4 and info["value_cols"]["LTM FY2026 Q3"] == 11
+    assert info["key_cols"]["FY2024"] == 13                     # one spacer column
+    assert [ws.cell(4, c).value for c in range(4, 12)] == labels
+    assert ws.cell(4, info["key_cols"]["FY2025 Q4*"]).value == "Key FY2025 Q4*"
+    assert ws.cell(4, info["value_cols"]["FY2025 Q4*"]).font.italic
+    r = info["rows"]["Revenue"]
+    for lb, letter in (("FY2025", "E"), ("FY2025 Q4*", "I"), ("LTM FY2026 Q3", "L")):
+        kref = ws.cell(r, info["key_cols"][lb]).coordinate
+        idx = f"INDEX('IS (As Reported)'!{letter}:{letter}, MATCH({kref}, 'IS (As Reported)'!$A:$A, 0))"
+        assert ws.cell(r, info["value_cols"][lb]).value == f'=IFERROR(IF({idx}="","",{idx}),"")'
+        assert ws.cell(r, info["key_cols"][lb]).value == OKE_REV
+    # Status / statement / latest tag from the latest ANNUAL label, not the LTM.
+    assert (ws.cell(r, 2).value, ws.cell(r, 3).value) == ("OK", "IS (As Reported)")
