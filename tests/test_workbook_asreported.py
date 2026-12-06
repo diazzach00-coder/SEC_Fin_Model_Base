@@ -1,4 +1,5 @@
 import re
+from dataclasses import replace
 from datetime import date
 from io import BytesIO
 
@@ -487,3 +488,41 @@ def test_mapping_per_period_columns(okeq):
         assert ws.cell(r, info["key_cols"][lb]).value == OKE_REV
     # Status / statement / latest tag from the latest ANNUAL label, not the LTM.
     assert (ws.cell(r, 2).value, ws.cell(r, 3).value) == ("OK", "IS (As Reported)")
+
+
+def test_is_derived_cell(okeq):
+    st = okeq.statements
+    per = {p.label: p for p in okeq.periods}
+    rev = next(r for r in st["IS"].rows if r.key == OKE_REV)
+    assert is_derived_cell(st["IS"], rev, per["FY2025 Q4*"])
+    assert is_derived_cell(st["IS"], rev, per["LTM FY2026 Q3"])
+    assert not is_derived_cell(st["IS"], rev, per["FY2026 Q3"])     # filed 3-month column
+    assert not is_derived_cell(st["IS"], rev, per["FY2026 9M"])
+    assert not is_derived_cell(st["IS"], rev, per["FY2025"])
+    # A CF quarter whose source is "derived" (Q3 = 9M - 6M with a 6M column present).
+    cf = st["CF"]
+    row = next(r for r in cf.rows if not r.is_abstract)
+    srcs = dict(cf.sources)
+    srcs["FY2026 Q3"] = SourceRec("a+b", "derived", date(2026, 11, 4), "", "derived: x")
+    assert is_derived_cell(replace(cf, sources=srcs), row, per["FY2026 Q3"])
+    srcs["FY2026 Q3"] = SourceRec("q", "10-Q", date(2026, 11, 4), "u", "In Millions")
+    reported = replace(row, values={**row.values, "FY2026 Q3": 1.0},
+                       value_src={**row.value_src, "FY2026 Q3": "q"})
+    assert not is_derived_cell(replace(cf, sources=srcs), reported, per["FY2026 Q3"])
+
+
+def test_mapping_status_uses_the_latest_annual_label_not_ltm(okeq):
+    wb = Workbook()
+    for st in ("IS", "BS", "CF"):
+        write_as_reported(wb, okeq.statements[st], SHEET_NAMES[st], "corporation", okeq.mapping)
+    mapping = dict(okeq.mapping)
+    rev = dict(mapping["Revenue"])
+    rev["LTM FY2026 Q3"] = _cv("Revenue", "LTM FY2026 Q3", None, None, "UNMAPPED")
+    mapping["Revenue"] = rev
+    labels = [p.label for p in okeq.periods]
+    assert labels[-1] == "LTM FY2026 Q3"
+    info = write_mapping(wb, mapping, dict(SHEET_NAMES), okeq.statements, labels)
+    ws = wb["Mapping"]
+    r = info["rows"]["Revenue"]
+    assert (ws.cell(r, 2).value, ws.cell(r, 3).value) == ("OK", "IS (As Reported)")
+    assert ws.cell(r, info["key_cols"]["LTM FY2026 Q3"]).value is None

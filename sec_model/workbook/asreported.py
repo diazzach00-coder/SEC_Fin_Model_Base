@@ -26,7 +26,6 @@ LEGEND = ("* derived: Q4 = FY − 9M; discrete quarters = YTD differences; "
           "LTM = FY + YTD − prior YTD")
 DIVIDER_WIDTH = 2
 _FONT_LEGEND = Font(name=S.FONT_NAME, size=9, italic=True, color="404040")
-_FONT_HEADER_DERIVED = Font(name=S.FONT_NAME, size=10, bold=True, italic=True)
 _FONT_DERIVED_BOLD = Font(name=S.FONT_NAME, size=10, bold=True, color="000000")
 
 
@@ -162,7 +161,7 @@ def write_as_reported(wb, stmt: MergedStatement, sheet_name: str,
     S.header_row(ws, hdr, ["Key", "Line item", "Unit"], 1)
     for p in periods:
         c = ws.cell(hdr, cols[p.label], p.label)
-        c.font = _FONT_HEADER_DERIVED if p.kind in ("derived_q", "ltm") else S.FONT_BOLD
+        c.font = S.FONT_HEADER_DERIVED if p.kind in ("derived_q", "ltm") else S.FONT_BOLD
         c.fill = S.FILL_HEADER
         c.alignment = Alignment(horizontal="center")
     ws.cell(hdr, 2).alignment = Alignment(horizontal="left")

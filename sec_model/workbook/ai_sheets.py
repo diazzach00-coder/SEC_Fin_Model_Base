@@ -6,6 +6,7 @@ as text, chunked under Excel's cell limit; ``Filings`` one row per filing used. 
 are Excel tables with a frozen header and share the join keys ``fiscal_year`` +
 ``fiscal_quarter`` and ``accession``. ``AI Guide`` explains them in plain words.
 """
+import logging
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -19,6 +20,8 @@ from . import styles as S
 from .asreported import is_derived_cell, sheet_periods, unit_note
 from .inputs_sheets import unit_for
 
+log = logging.getLogger(__name__)
+
 FACTS, NOTES, FILINGS, AI_GUIDE = "Facts", "Notes", "Filings", "AI Guide"
 
 FACTS_COLUMNS = ["ticker", "statement", "line_key", "label", "xbrl_tag", "period_label",
@@ -31,16 +34,12 @@ FILINGS_COLUMNS = ["accession", "form", "filing_date", "period_end", "fiscal_yea
                    "fiscal_quarter", "statements_found", "notes_count", "mdna_found",
                    "primary_doc_url"]
 
-FACTS_NOTE = ("Values are numbers written when the workbook was built. Forecast rows "
-              "(source = forecast) are a snapshot of the default drivers; the Model sheet "
-              "is live and changes when you edit Drivers.")
 # Workbook size cap (spec 7): past this many characters of note text, notes outside the
 # quarterly window keep only their first TRUNCATE_KEEP characters in the workbook.
 NOTES_CAP_CHARS = 40_000_000
 TRUNCATE_KEEP = 2000
 TRUNCATED_SUFFIX = " […truncated; full text in the companion JSON]"
 _DATE_FMT = "yyyy-mm-dd"
-_FONT_NOTE = Font(name=S.FONT_NAME, size=9, italic=True, color="808080")
 _FONT_H1 = Font(name=S.FONT_NAME, size=14, bold=True, color=S.NAVY)
 _FONT_H2 = Font(name=S.FONT_NAME, size=11, bold=True, color=S.NAVY)
 
@@ -170,23 +169,31 @@ def note_rows(notes: list[NoteRecord]) -> list[dict]:
 
 
 def notes_chars(notes: list[NoteRecord]) -> int:
-    """Characters of note text the Notes sheet would hold (the workbook size estimate)."""
-    return sum(len(n.text) for n in notes)
+    """Characters of note text the Notes sheet would hold (the workbook size estimate):
+    a note flagged ``truncated_in_workbook`` counts its truncated text."""
+    return sum(len(truncated_text(n.text)) if n.truncated_in_workbook else len(n.text)
+               for n in notes)
 
 
 def apply_notes_cap(notes: list[NoteRecord], latest_fy: int, q_years: int,
                     cap: int | None = None) -> bool:
     """When the notes' text exceeds ``cap`` characters, flag ``truncated_in_workbook`` on
-    every note outside the quarterly window (``fy <= latest_fy - q_years``): the Notes
-    sheet then keeps only their first ``TRUNCATE_KEEP`` characters (the companion JSON
-    keeps the full text). ``cap`` defaults to ``NOTES_CAP_CHARS``. Returns whether the
-    cap applied."""
+    every note outside the quarterly window (``fy <= latest_fy - q_years``, ``latest_fy``
+    the latest fiscal year with any period): the Notes sheet then keeps only their first
+    ``TRUNCATE_KEEP`` characters (the companion JSON keeps the full text). ``cap`` defaults
+    to ``NOTES_CAP_CHARS``. Logs the estimate after truncating (a warning if still over the
+    cap). Returns whether the cap applied."""
     cap = NOTES_CAP_CHARS if cap is None else cap
-    if notes_chars(notes) <= cap:
+    before = notes_chars(notes)
+    if before <= cap:
         return False
     for rec in notes:
         if not rec.fy > latest_fy - q_years:
             rec.truncated_in_workbook = True
+    after = notes_chars(notes)
+    (log.warning if after > cap else log.info)(
+        "Notes text %s chars > cap %s: truncated %s older notes; estimate now %s chars",
+        before, cap, sum(n.truncated_in_workbook for n in notes), after)
     return True
 
 
@@ -240,8 +247,6 @@ def write_facts(wb, facts_rows: list[dict]):
     vcol = FACTS_COLUMNS.index("value") + 1
     for r in range(2, len(facts_rows) + 2):
         ws.cell(r, vcol).number_format = "#,##0.00##;(#,##0.00##)"
-    note = ws.cell(1, len(FACTS_COLUMNS) + 2, FACTS_NOTE)
-    note.font = _FONT_NOTE
     return ws
 
 
@@ -372,12 +377,30 @@ def guide_lines(info: GuideInfo) -> list[tuple[str, str]]:
         ("", "For debt, cash, revenue and the like, filter statement and label (or xbrl_tag), "
              "e.g. label containing 'debt' on statement BS; line_key identifies one line "
              "across periods."),
+        ("h2", "Balance sheet rows: read before computing changes"),
+        ("", "A balance sheet is a point in time, so Facts repeats ONE date under several "
+             "labels: the Q4* row equals the fiscal-year row (same period_end), the 9M row "
+             "equals the Q3 row, and the LTM row equals the latest quarter. Before computing "
+             "changes, keep one row per line_key and period_end (drop duplicate period_end "
+             "values, preferring the row whose source is reported)."),
+        ("", "There may be no single total-debt line. Total debt = short-term borrowings / "
+             "commercial paper + current maturities of long-term debt + long-term debt: sum the "
+             "BS rows whose label contains debt, borrowing, commercial paper or notes payable "
+             "(skip abstract headings and lines such as debt issuance costs already netted). "
+             "The Mapping sheet's Total debt concept is NOT in Facts in this version."),
+        ("", "Consecutive balance-sheet points need not be one quarter apart: when only the "
+             "latest 10-Q of a year is in the window the next point after a fiscal year end can "
+             "be Q3 (nine months later). Report the span of each change (from period_end to "
+             "period_end), not just 'the quarter'."),
         ("h2", "Notes columns"),
         ("", "ticker; accession; form (10-K or 10-Q); filing_date; period_end; fiscal_year; "
              "fiscal_quarter (blank for a 10-K); note_no (order in the filing; 0 = MD&A or "
              "Risk factors from the main document); title; part and parts (a note longer than "
              "32,000 characters is split across rows: read parts 1..parts in order); chars "
              "(length of the whole note); text; r_file_url (the note on sec.gov)."),
+        ("", f"A note whose text ends with '{TRUNCATED_SUFFIX.strip()}' was shortened to its "
+             f"first {TRUNCATE_KEEP:,} characters to keep the workbook under the size limit; "
+             f"the full text is in the companion JSON file ({info.ticker}_data.json)."),
         ("h2", "Filings columns"),
         ("", "accession; form; filing_date; period_end; fiscal_year; fiscal_quarter; "
              "statements_found (e.g. IS/BS/CF); notes_count; mdna_found; primary_doc_url."),
@@ -397,16 +420,20 @@ def guide_lines(info: GuideInfo) -> list[tuple[str, str]]:
              "values. The derived columns on the As-Reported sheets are formulas too."),
     ]
     if info.truncated:
-        lines.append(("", "Some older notes were shortened in this workbook to keep it under the "
-                          "size limit (their text ends with 'truncated'); the full text is in "
-                          "the companion JSON file."))
+        lines.append(("", "This build shortened some older notes (outside the quarterly window) "
+                          f"in the Notes sheet; their text ends with '{TRUNCATED_SUFFIX.strip()}' "
+                          "and the full text is in the companion JSON file."))
     steps = [
-        "Filter Facts to statement = BS and the total debt line (label containing 'debt', or "
-        "the xbrl_tag for long-term debt), sort by period_end, and compute the change from "
-        "each period to the next; take the row with the largest absolute change and note its "
-        "fiscal_year and fiscal_quarter. Then filter Notes to the same fiscal_year and "
-        "fiscal_quarter (or that row's accession) and title matching debt, credit, liquidity "
-        "or subsequent; read the text (all parts) and cite the accession and filing_date.",
+        "Filter Facts to statement = BS and the debt lines (labels containing debt, borrowing, "
+        "commercial paper or notes payable: short-term borrowings + current maturities + "
+        "long-term debt); keep one row per line_key and period_end (drop the duplicate "
+        "period_end rows of Q4*, 9M and LTM, preferring source = reported); sum the lines per "
+        "period_end, sort by period_end and compute the change from each point to the next, "
+        "stating the span (e.g. 2025-12-31 to 2026-09-30 is nine months, not one quarter). "
+        "Take the point with the largest absolute change and note its fiscal_year and "
+        "fiscal_quarter. Then filter Notes to the same fiscal_year and fiscal_quarter (or that "
+        "row's accession) and title matching debt, credit, liquidity or subsequent; read the "
+        "text (all parts) and cite the accession and filing_date.",
         "Filter Facts to statement = IS and the revenue line, compare quarters (period_label "
         "like FY2026 Q3) and find the jump; take that row's accession. Filter Notes to that "
         "accession with note_no = 0 and title MD&A, and search the text for revenue; cite the "

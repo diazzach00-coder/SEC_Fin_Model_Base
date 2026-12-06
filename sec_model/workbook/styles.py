@@ -40,6 +40,7 @@ FONT_INPUT_BOLD = Font(name=FONT_NAME, size=10, bold=True, color=BLUE)
 FONT_FORMULA = Font(name=FONT_NAME, size=10, color="000000")    # formulas
 FONT_TITLE = Font(name=FONT_NAME, size=14, bold=True, color="FFFFFF")
 FONT_SUBTITLE = Font(name=FONT_NAME, size=10, italic=True, color="FFFFFF")
+FONT_HEADER_DERIVED = Font(name=FONT_NAME, size=10, bold=True, italic=True)   # Q4* / LTM headers
 FONT_DROPPED = Font(name=FONT_NAME, size=10, italic=True, color="808080")
 FONT_LINK = Font(name=FONT_NAME, size=10, color="0563C1", underline="single")
 FONT_FAIL = Font(name=FONT_NAME, size=11, bold=True, color="C00000")

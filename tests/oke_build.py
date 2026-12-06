@@ -17,7 +17,6 @@ from sec_model.notes import parse_note_page
 from sec_model.periods import annual_periods, quarterly_periods, select_periods
 from sec_model.rfile import parse_rfile
 from sec_model.types import Filing, MarketInputs, NoteRecord
-from sec_model.workbook.ai_sheets import filing_row
 
 FIX = Path(__file__).parent / "fixtures"
 CIK = 1039684
@@ -102,7 +101,8 @@ def quarterly() -> OkeBuild:
     filings_per_fy = [("FY2024", "10-K", K.accession, K.filing_date),
                       ("FY2025", "10-K", K.accession, K.filing_date)]
     kwargs, forecast = _model(statements, mapping, periods, filings_per_fy)
-    notes = make_notes()
+    from sec_model.workbook.ai_sheets import filing_row   # not at import: golden_digest
+    notes = make_notes()                                   # runs this module on old commits
     filings_rows = [
         filing_row(K, fy=2025, q=None, statements_found="IS/BS/CF", notes_count=1,
                    mdna_found=False),

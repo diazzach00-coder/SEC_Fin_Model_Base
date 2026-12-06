@@ -4,14 +4,12 @@ One value column and one key column per period label (annual first, then the qua
 periods); each value formula reads that period's column on the As-Reported sheet
 (`asreported.period_columns`), so a derived As-Reported cell flows through live.
 """
-from openpyxl.styles import Alignment, Font
+from openpyxl.styles import Alignment
 
 from sec_model.concepts import CONCEPTS
 from sec_model.types import MergedStatement
 from . import styles as S
 from .asreported import period_columns
-
-_FONT_HEADER_DERIVED = Font(name=S.FONT_NAME, size=10, bold=True, italic=True)
 
 SHEET_NAME = "Mapping"
 
@@ -55,8 +53,8 @@ def write_mapping(wb, mapping: dict, stmt_sheets: dict[str, str],
     S.header_row(ws, 4, [f"Key {fy}" for fy in fy_labels], spacer + 1)
     for fy in fy_labels:
         if kinds.get(fy) in ("derived_q", "ltm"):
-            ws.cell(4, value_cols[fy]).font = _FONT_HEADER_DERIVED
-            ws.cell(4, key_cols[fy]).font = _FONT_HEADER_DERIVED
+            ws.cell(4, value_cols[fy]).font = S.FONT_HEADER_DERIVED
+            ws.cell(4, key_cols[fy]).font = S.FONT_HEADER_DERIVED
     S.header_row(ws, 4, ["Tag (latest)", "Label (latest)"], tag_col)
     S.set_widths(ws, {"A": 26, "B": 11, "C": 18, spacer: 3, tag_col: 40, label_col: 48})
     for c in list(value_cols.values()):

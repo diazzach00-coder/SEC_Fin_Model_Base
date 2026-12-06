@@ -1,11 +1,15 @@
 """Facts / Notes / Filings / AI Guide sheets and the period-aware build_workbook."""
+import json
 from dataclasses import replace
 from datetime import date
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Font
 
+import golden_digest
 from oke_build import BIG_NOTE_CHARS, OKE_REV, K, Q, annual_only, quarterly
 from sec_model.notes import chunk
 from sec_model.types import NoteRecord
@@ -91,7 +95,7 @@ def test_facts_sheet(wbq, okeq):
     spot = next(r for r in rows if r["line_key"] == OKE_REV and r["period_label"] == "FY2026 Q3")
     assert spot["value"] == 12455.0 and spot["accession"] == Q.accession
     assert ws.freeze_panes == "A2" and "FactsTable" in ws.tables
-    assert any(c.value == A.FACTS_NOTE for c in ws[1])
+    assert [c.value for c in ws[1]] == A.FACTS_COLUMNS       # nothing else in the header row
 
 
 # ---- Notes -------------------------------------------------------------------------------
@@ -234,15 +238,27 @@ def test_size_cap_truncates_notes_outside_the_quarterly_window():
 def test_build_applies_the_cap(okeq, monkeypatch):
     monkeypatch.setattr(A, "NOTES_CAP_CHARS", 1000)
     notes = [replace(n) for n in okeq.notes]
-    wb = _build(okeq, notes=notes, q_years=0)
-    big = next(n for n in notes if n.fy == 2025)   # window: fy > latest annual (2025) - 0
+    wb = _build(okeq, notes=notes, q_years=1)
+    big = next(n for n in notes if n.fy == 2025)   # window: fy > latest period fy (2026) - 1
     assert big.truncated_in_workbook
     assert not any(n.truncated_in_workbook for n in notes if n.fy == 2026)
     rows = _sheet_rows(wb["Notes"])
     assert len(rows) == 3
     assert next(r for r in rows if r["note_no"] == 7)["text"].endswith(A.TRUNCATED_SUFFIX)
     guide = " ".join(str(c.value) for row in wb["AI Guide"].iter_rows() for c in row if c.value)
-    assert "companion JSON" in guide
+    assert "companion JSON" in guide and A.TRUNCATED_SUFFIX.strip() in guide
+
+
+def test_ai_guide_balance_sheet_cautions(wbq):
+    text = " ".join(str(c.value) for row in wbq["AI Guide"].iter_rows() for c in row if c.value)
+    for needle in ("keep one row per line_key and period_end",
+                   "drop duplicate period_end", "preferring the row whose source is reported",
+                   "short-term borrowings", "commercial paper", "current maturities of "
+                   "long-term debt", "Total debt concept is NOT in Facts",
+                   "need not be one quarter apart", "Report the span",
+                   "[…truncated; full text in the companion JSON]", "companion JSON"):
+        assert needle in text, needle
+    assert "ends with 'truncated'" not in text
 
 
 # ---- annual-only invariance --------------------------------------------------------------
@@ -298,3 +314,34 @@ def test_annual_only_ai_sheets(annual_pair):
     kv = {cover.cell(r, 2).value: cover.cell(r, 3).value for r in range(1, cover.max_row + 1)}
     assert kv["Quarterly window"] == "none" and kv["Notes captured"] == 0
     assert "annual rows only" in kv["Facts"] and "note capture off" in kv["Notes"]
+
+
+# ---- golden snapshot of the annual-only workbook (generated from commit 28d5f29) ---------
+GOLDEN = Path(__file__).parent / "fixtures" / "golden" / "oke_annual_28d5f29.json"
+
+
+@pytest.fixture(scope="module")
+def annual_xlsx():
+    return golden_digest.annual_xlsx()
+
+
+def test_annual_only_workbook_matches_the_golden_snapshot(annual_xlsx):
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    got = golden_digest.digest(annual_xlsx)
+    assert got["sheet_order"] == golden["sheet_order"]
+    for name in golden_digest.GOLDEN_SHEETS:
+        assert got[name] == golden[name], name
+
+
+@pytest.mark.parametrize("sheet, change", [
+    ("IS (As Reported)", lambda ws: setattr(ws.column_dimensions["D"], "width", 14)),
+    ("IS (As Reported)", lambda ws: setattr(ws["D7"], "font", Font(bold=True))),
+    ("Mapping", lambda ws: setattr(ws["E5"], "value", ws["E5"].value.replace("E:E", "D:D"))),
+])
+def test_golden_digest_catches_annual_changes(annual_xlsx, sheet, change):
+    wb = load_workbook(BytesIO(annual_xlsx))
+    change(wb[sheet])
+    buf = BytesIO()
+    wb.save(buf)
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    assert golden_digest.digest(buf.getvalue())[sheet] != golden[sheet]

@@ -103,8 +103,7 @@ def build_workbook(*, company: str, ticker: str, cik: int, currency: str,
                 "ticker": ticker, "currency": currency, "entity_type": spec.entity_type,
                 "fy_labels": list(fy_labels), "fcst_labels": list(fcst_labels),
                 "fy_ends": dict(fy_ends), "spec": spec})
-        annual_fys = [p.fy for p in periods if p.kind == "annual"]
-        latest_fy = max(annual_fys) if annual_fys else int(fy_labels[-1][2:])
+        latest_fy = max((p.fy for p in periods), default=int(fy_labels[-1][2:]))
         truncated = A.apply_notes_cap(notes, latest_fy, q_years)
         A.write_facts(wb, facts_rows)
         A.write_notes(wb, A.note_rows(notes))
@@ -117,7 +116,8 @@ def build_workbook(*, company: str, ticker: str, cik: int, currency: str,
         cover_filings = [(f"FY{f['fiscal_year']}", f["form"], f["accession"],
                           f["filing_date"], f.get("fiscal_quarter"))
                          for f in sorted(filings_rows or [],
-                                         key=lambda f: (f["period_end"], f["filing_date"]))]
+                                         key=lambda f: (f.get("period_end") or date.min,
+                                                        f.get("filing_date") or date.min))]
         cover_extra = {"quarterly_window": window, "notes_count": len(notes),
                        "sheet_notes": _sheet_notes(q_years, notes_on, len(notes)),
                        "filings": cover_filings or list(filings_per_fy)}
