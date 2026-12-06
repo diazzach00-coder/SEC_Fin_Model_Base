@@ -16,14 +16,13 @@ import re
 import sys
 from pathlib import Path
 
-from bs4 import BeautifulSoup
-
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from sec_model.edgar import (list_annual_filings, list_filings, locate_statements,  # noqa: E402
-                             parse_filing_summary, resolve_ticker)
+                             note_reports, parse_filing_summary, resolve_ticker)
 from sec_model.http import SecClient  # noqa: E402
+from sec_model.notes import html_to_text  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures"
 PRIMARY_TEXT_BYTES = 800 * 1024
@@ -46,22 +45,9 @@ def newest_10k(filings):
 
 
 def primary_text(raw: bytes, limit: int = PRIMARY_TEXT_BYTES) -> str:
-    """Plain text of an HTML primary document: the inline-XBRL hidden header, scripts and
-    styles removed; whitespace collapsed to single spaces within lines; runs of blank lines
-    collapsed to one; cut at the last line break within ``limit`` UTF-8 bytes."""
-    soup = BeautifulSoup(raw, "html.parser")
-    for tag in soup.find_all(["ix:header", "script", "style"]):
-        tag.decompose()
-    lines, blank = [], False
-    for line in soup.get_text("\n").splitlines():
-        line = " ".join(line.split())
-        if line:
-            lines.append(line)
-            blank = False
-        elif not blank and lines:
-            lines.append("")
-            blank = True
-    text = "\n".join(lines).strip() + "\n"
+    """``notes.html_to_text`` of the primary document, cut at the last line break within
+    ``limit`` UTF-8 bytes."""
+    text = html_to_text(raw)
     data = text.encode("utf-8")
     if len(data) > limit:
         head = data[:limit].decode("utf-8", errors="ignore")
@@ -102,7 +88,7 @@ def fetch_quarterly(client, ticker: str) -> None:
           f"acc {filing.accession}")
     out = FIXTURES / f"{ticker.upper()}_10Q"
     xml = save_statements(client, filing, out)
-    notes = [r for r in parse_filing_summary(xml) if r.category == "Notes"][:N_NOTES]
+    notes = note_reports(parse_filing_summary(xml))[:N_NOTES]
     for i, rep in enumerate(notes, 1):
         page = client.get_text(filing.folder_url + rep.html_file)
         (out / f"NOTE_{i:02d}.htm").write_text(page, encoding="utf-8")

@@ -1,4 +1,5 @@
 """Ticker -> CIK resolution, annual filing selection, and statement location."""
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import date
@@ -164,6 +165,16 @@ def parse_filing_summary(xml: str) -> list[ReportEntry]:
             html_file=html,
         ))
     return out
+
+
+_NOTE_EXCLUDE = re.compile(r"^(insider trading|pay vs|cybersecurity)", re.I)
+
+
+def note_reports(reports: list[ReportEntry]) -> list[ReportEntry]:
+    """The filing's notes to the financial statements (MenuCategory "Notes"), in filing
+    order; the Insider Trading / Pay vs Performance / Cybersecurity pages are left out."""
+    return [r for r in reports
+            if r.category == "Notes" and not _NOTE_EXCLUDE.match(r.short_name.strip())]
 
 
 def _score(name: str, stype: str) -> int:

@@ -1,0 +1,312 @@
+"""Filing text: notes to the financial statements (from the filing's "Notes" R-pages) and
+MD&A / risk factors (from the primary document), as NoteRecords.
+
+- ``html_to_text``: plain text of an HTML document (one logical block per line).
+- ``parse_note_page``: one note R-page -> NoteRecord (tables flattened to ``| a | b |`` rows).
+- ``chunk``: split long text at paragraph / line / word boundaries; parts join back exactly.
+- ``extract_mdna``: the MD&A and risk-factor sections of a 10-K / 10-Q primary document.
+- ``collect``: fetch and parse all of one filing's notes (and MD&A), with warnings.
+"""
+import re
+from typing import Callable
+
+import requests
+from bs4 import BeautifulSoup, Comment, NavigableString, Tag
+
+from .edgar import ReportEntry, note_reports
+from .types import Filing, NoteRecord
+
+
+# ---- HTML -> plain text ---------------------------------------------------------------------
+def html_to_text(html: str | bytes) -> str:
+    """Plain text of an HTML document: the inline-XBRL hidden header, scripts and styles
+    removed; whitespace collapsed to single spaces within lines; runs of blank lines
+    collapsed to one; ends with exactly one newline."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup.find_all(["ix:header", "script", "style"]):
+        tag.decompose()
+    lines, blank = [], False
+    for line in soup.get_text("\n").splitlines():
+        line = " ".join(line.split())
+        if line:
+            lines.append(line)
+            blank = False
+        elif not blank and lines:
+            lines.append("")
+            blank = True
+    return "\n".join(lines).strip() + "\n"
+
+
+# ---- Note R-pages ---------------------------------------------------------------------------
+_LINE_BLOCKS = {"div", "li", "ul", "ol", "dl", "dt", "dd", "tr", "blockquote", "center",
+                "section", "article", "pre", "hr", "tbody", "thead", "tfoot"}
+_PARA_BLOCKS = {"p", "h1", "h2", "h3", "h4", "h5", "h6"}
+_FOOTNOTE = re.compile(r"\[\d+\]")
+_SPACES = re.compile(r"[^\S\n]+")          # whitespace other than newline
+_MANY_NL = re.compile(r"\n{3,}")
+_CURRENCY_CELL = {"$", "US$", "C$", "CAD$", "€", "£", "¥"}
+_TRAILER_CELL = {")", "%", ")%", "%)"}
+
+
+def _tidy(text: str) -> str:
+    """Footnote markers and non-breaking spaces out; spaces collapsed; lines stripped;
+    3+ newlines down to 2; outer whitespace stripped."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\xa0", " ").replace("​", "").replace("﻿", "")
+    text = _FOOTNOTE.sub("", text)
+    text = "\n".join(_SPACES.sub(" ", ln).strip() for ln in text.split("\n"))
+    return _MANY_NL.sub("\n\n", text).strip()
+
+
+def _cell_text(cell: Tag) -> str:
+    return " ".join(_FOOTNOTE.sub("", _flatten(cell).replace("\xa0", " ")).split())
+
+
+def _table_lines(table: Tag) -> str:
+    """One ``| cell | cell |`` line per non-empty row; empty spacer cells dropped, a lone
+    currency symbol joined to the next cell and a lone ')' / '%' to the previous one."""
+    out = []
+    for tr in table.find_all("tr"):
+        if tr.find_parent("table") is not table:
+            continue                       # rows of a nested table are flattened in their cell
+        cells: list[str] = []
+        pending = ""
+        for td in tr.find_all(["td", "th"], recursive=False):
+            t = _cell_text(td)
+            if not t:
+                continue
+            if t in _CURRENCY_CELL:
+                pending += t
+                continue
+            if t in _TRAILER_CELL and cells and not pending:
+                cells[-1] += t
+                continue
+            cells.append(pending + t)
+            pending = ""
+        if pending:
+            cells.append(pending)
+        if cells:
+            out.append("| " + " | ".join(cells) + " |")
+    return "\n\n" + "\n".join(out) + "\n\n" if out else "\n"
+
+
+def _flatten(node) -> str:
+    """Text of an HTML fragment: block elements on their own lines, <p>/<h*> as paragraphs,
+    tables as pipe rows. Whitespace is tidied by the caller."""
+    parts: list[str] = []
+
+    def walk(n) -> None:
+        if isinstance(n, Comment):
+            return
+        if isinstance(n, NavigableString):
+            parts.append(str(n).replace("\n", " "))
+            return
+        if not isinstance(n, Tag):
+            return
+        name = (n.name or "").lower()
+        if name in ("script", "style", "ix:header"):
+            return
+        if name == "br":
+            parts.append("\n")
+            for child in n.children:       # html.parser nests "<br>2026</br>" text in the br
+                walk(child)
+            return
+        if name == "table":
+            parts.append(_table_lines(n))
+            return
+        sep = "\n\n" if name in _PARA_BLOCKS else "\n" if name in _LINE_BLOCKS else ""
+        parts.append(sep)
+        for child in n.children:
+            walk(child)
+        parts.append(sep)
+
+    for child in (node.children if isinstance(node, Tag) else [node]):
+        walk(child)
+    return "".join(parts)
+
+
+_SMALL_WORDS = {"a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on",
+                "or", "per", "the", "to", "vs", "vs.", "with"}
+_ACRONYMS = {a.upper(): a for a in (
+    "EPS", "VIE", "VIEs", "LLC", "LP", "L.P.", "SEC", "GAAP", "US", "U.S.", "USA", "UK", "NGL",
+    "NGLs", "LNG", "CO2", "ARO", "AROs", "AOCI", "OCI", "ASU", "ASC", "FERC", "EBITDA", "LIBOR",
+    "SOFR", "IPO", "ESPP", "RSU", "RSUs", "PP&E", "R&D", "M&A", "CEO", "IRS", "OPEB", "ERISA",
+    "NOL", "NOLs", "ROU", "LTIP", "ESG", "EMEA")}
+
+
+def _title_word(word: str, first: bool) -> str:
+    core = word.strip("()[],;:\"'")
+    if core.upper() in _ACRONYMS:
+        return word.replace(core, _ACRONYMS[core.upper()])
+    low = word.lower()
+    if not first and low in _SMALL_WORDS:
+        return low
+    # Capitalise each hyphen part at its first letter: "RISK-MANAGEMENT" -> "Risk-Management".
+    return "-".join(re.sub(r"[a-z]", lambda m: m.group().upper(), p, count=1)
+                    for p in low.split("-"))
+
+
+def display_title(short_name: str) -> str:
+    """A note's display title: as filed when it has lower-case letters; an all-caps
+    ShortName ("EARNINGS PER SHARE") is title-cased ("Earnings per Share"), known acronyms
+    (EPS, VIE, NGLs, ...) kept upper-case."""
+    words = short_name.split()
+    if any(c.islower() for c in short_name):
+        return " ".join(words)
+    return " ".join(_title_word(w, i == 0) for i, w in enumerate(words))
+
+
+def _page_title(soup: BeautifulSoup) -> str:
+    th = soup.find("th", class_="tl") or soup.find("th")
+    if th is None:
+        return ""
+    strong = th.find(["strong", "b"])
+    return " ".join((strong or th).get_text(" ").split())
+
+
+def parse_note_page(html: str, *, ticker: str, filing: Filing, fy: int, q: int | None,
+                    note_no: int, r_file_url: str, title: str | None = None) -> NoteRecord:
+    """One note R-page -> NoteRecord. ``title`` is the FilingSummary ShortName (the page's
+    own title cell when not given), shown via ``display_title``. The text is the note's
+    text-block cell(s) flattened: headings and blocks as lines, paragraphs separated by
+    blank lines, tables as ``| cell | cell |`` rows; footnote markers and &nbsp; removed."""
+    soup = BeautifulSoup(html.replace("\r\n", "\n"), "html.parser")
+    table = soup.find("table", class_="report")
+    blocks: list[str] = []
+    if table is not None:
+        for tr in table.find_all("tr", recursive=False):
+            for td in tr.find_all("td", class_="text", recursive=False):
+                t = _tidy(_flatten(td))
+                if t:
+                    blocks.append(t)
+        text = "\n\n".join(blocks)
+    else:
+        text = _tidy(html_to_text(html))
+    name = display_title(title if title else _page_title(soup))
+    return _record(ticker, filing, fy, q, note_no, name, text, r_file_url)
+
+
+def _record(ticker, filing: Filing, fy, q, note_no, title, text, url) -> NoteRecord:
+    return NoteRecord(ticker=ticker, accession=filing.accession, form=filing.form,
+                      filing_date=filing.filing_date, period_end=filing.report_date, fy=fy,
+                      q=q, note_no=note_no, title=title, text=text, r_file_url=url,
+                      chars=len(text))
+
+
+# ---- Chunking -------------------------------------------------------------------------------
+def chunk(text: str, limit: int = 32000) -> list[str]:
+    """Split ``text`` into parts of at most ``limit`` characters, cutting after a paragraph
+    break, else a line break, else a space (never mid-word; only a single word longer than
+    ``limit`` is hard-cut). ``"".join(chunk(text)) == text``; always at least one part."""
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    parts: list[str] = []
+    start, n = 0, len(text)
+    while n - start > limit:
+        window = text[start:start + limit]
+        cut = 0
+        for min_pos in (limit // 2, 1):    # prefer a cut in the window's second half
+            for sep in ("\n\n", "\n", " "):
+                i = window.rfind(sep)
+                if i >= min_pos:
+                    cut = i + len(sep)
+                    break
+            if cut:
+                break
+        if not cut:
+            cut = limit
+        parts.append(text[start:start + cut])
+        start += cut
+    if start < n or not parts:
+        parts.append(text[start:])
+    return parts
+
+
+# ---- MD&A and risk factors ------------------------------------------------------------------
+_MIN_SECTION = 2000
+_ITEM_HEADING = re.compile(r"(?im)^[ \t]*item[ \t]+(1a|2|7)\b[.:]?[ \t]*(.*)$")
+_NEXT_HEADING = re.compile(r"(?im)^[ \t]*(?:item[ \t]+\d|part[ \t]+(?:i|ii|iii|iv)\b)")
+_LOOKS_HTML = re.compile(r"(?i)<html|<document>")
+
+
+def _next_nonblank(text: str, pos: int) -> str:
+    for line in text[pos:pos + 2000].split("\n"):
+        if line.strip():
+            return line.strip()
+    return ""
+
+
+def extract_mdna(primary: str | bytes, form: str) -> dict[str, str]:
+    """``{"MD&A": text, "Risk factors": text}`` from a primary document (HTML or plain text).
+
+    Headings are ``Item 2|7|1A`` lines whose title (same line, or the next non-blank line)
+    starts with "management" (MD&A: Item 7 on a 10-K, Item 2 on a 10-Q) or "risk factors"
+    (Item 1A). Of several such headings (table of contents + body) the LAST one followed by
+    >= 2,000 characters before the next Item / Part heading wins; the section runs from its
+    heading to that next heading. A section not found is simply absent; never raises."""
+    if isinstance(primary, bytes) or _LOOKS_HTML.search(primary):
+        primary = html_to_text(primary)
+    text = primary.replace("\r\n", "\n").replace("\r", "\n")
+    f = (form or "").upper()
+    mdna_items = ("7",) if f.startswith("10-K") else ("2",) if f.startswith("10-Q") else ("2", "7")
+
+    found: dict[str, str] = {}
+    for m in _ITEM_HEADING.finditer(text):
+        item = m.group(1).lower()
+        title = (m.group(2).strip() or _next_nonblank(text, m.end() + 1)).lower()
+        if item in mdna_items and title.startswith("management"):
+            key = "MD&A"
+        elif item == "1a" and title.startswith("risk factors"):
+            key = "Risk factors"
+        else:
+            continue
+        nxt = _NEXT_HEADING.search(text, m.end())
+        end = nxt.start() if nxt else len(text)
+        if end - m.start() >= _MIN_SECTION:
+            found[key] = text[m.start():end].strip()     # later occurrences overwrite
+    return {k: found[k] for k in ("MD&A", "Risk factors") if k in found}
+
+
+# ---- One filing -----------------------------------------------------------------------------
+def collect(client, filing: Filing, reports: list[ReportEntry], *, ticker: str, fy: int,
+            q: int | None, include_mdna: bool = True,
+            progress: Callable[[str], None] | None = None) -> tuple[list[NoteRecord], list[str]]:
+    """Every note page of ``filing`` (``edgar.note_reports`` order, ``note_no`` 1-based) and,
+    with ``include_mdna``, its MD&A / risk factors (``note_no`` 0). A page that cannot be
+    fetched, or an MD&A that cannot be found, is a warning; nothing raises."""
+    tag = f"FY{fy} Q{q} {filing.form}" if q else f"FY{fy} {filing.form}"
+    records: list[NoteRecord] = []
+    warnings: list[str] = []
+    entries = note_reports(reports)
+    for no, entry in enumerate(entries, 1):
+        url = filing.folder_url + entry.html_file
+        try:
+            html = client.get_text(url)
+        except requests.RequestException as exc:
+            warnings.append(f"{tag}: note {no} '{entry.short_name}' not fetched ({exc})")
+            continue
+        records.append(parse_note_page(html, ticker=ticker, filing=filing, fy=fy, q=q,
+                                       note_no=no, title=entry.short_name, r_file_url=url))
+    if progress:
+        progress(f"{tag}: {len(records)} of {len(entries)} notes")
+
+    if include_mdna:
+        url = filing.folder_url + filing.primary_doc
+        try:
+            if not filing.primary_doc:
+                raise requests.RequestException("no primary document named")
+            html = client.get_text(url)
+        except requests.RequestException as exc:
+            warnings.append(f"{tag}: primary document not fetched ({exc})")
+            return records, warnings
+        sections = extract_mdna(html, filing.form)
+        for title, text in sections.items():
+            records.append(_record(ticker, filing, fy, q, 0, title, text, url))
+        if "MD&A" not in sections:
+            warnings.append(f"{tag}: MD&A not found in primary document")
+        if "Risk factors" not in sections and filing.form.upper().startswith("10-K"):
+            warnings.append(f"{tag}: Risk factors not found in primary document")
+        if progress:
+            progress(f"{tag}: " + (", ".join(f"{k} {len(v):,} chars" for k, v in
+                                             sections.items()) or "no MD&A"))
+    return records, warnings
