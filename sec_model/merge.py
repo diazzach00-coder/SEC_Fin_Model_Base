@@ -8,6 +8,11 @@ column supplies every period with that end. Each period has one designated suppl
 (and whose CF does too, for annual and year-to-date periods; a quarter's CF is derived
 later), so a period's statements come from one filing and stay internally consistent. Keys
 the supplier lacks fall back to the other filings that report the period, newest first.
+
+Row order, labels and ``still_reported`` follow the newest ANNUAL filing (10-K family): a
+condensed 10-Q never flags a 10-K row "no longer reported". Keys missing from it (older
+filings' rows, 10-Q-only rows) go after their predecessor; a key no annual filing has is
+reported (it lives in the 10-Qs).
 """
 from datetime import date
 
@@ -27,7 +32,7 @@ def _column_index(parsed: ParsedStatement, period: Period) -> int | None:
     date; duration statements (IS/CF) must match the period's months exactly -- a None
     duration means the parser found no duration header, so it is not trusted. Derived
     periods (Q4*, LTM) never match a column."""
-    if period.is_derived or period.end is None:
+    if period.is_derived:
         return None
     want = None if parsed.stype == "BS" else period.months
     for i, col in enumerate(parsed.columns):
@@ -52,12 +57,14 @@ def _newest_first(items: list) -> list:
     return sorted(items, key=lambda fp: (fp[0].filing_date, fp[0].accession), reverse=True)
 
 
+def _is_annual_form(f: Filing) -> bool:
+    return not f.form.upper().startswith("10-Q")
+
+
 def _annual(fy_labels: list[str], fy_ends: dict[str, date]) -> list[Period]:
-    """Annual periods for the old fy_labels/fy_ends shape; a label without an end gets a
-    period that matches no column (its values stay None, as before periods existed)."""
-    return [annual_periods([lb], fy_ends)[0] if lb in fy_ends
-            else Period(end=None, months=12, label=lb, kind="annual", fy=int(lb[2:]), q=None)
-            for lb in fy_labels]
+    """Annual periods for the old fy_labels/fy_ends shape. A label without an end gets no
+    period; ``merge_statements`` still gives it None values (as before periods existed)."""
+    return annual_periods([lb for lb in fy_labels if lb in fy_ends], fy_ends)
 
 
 def designated_suppliers(filings: list[tuple[Filing, dict[str, ParsedStatement]]],
@@ -115,15 +122,23 @@ def merge_statements(parsed: list[tuple[Filing, ParsedStatement]],
             raise UserFacingError(
                 f"Currency changes across filings ({ps.currency}→{newest.currency}); not supported.")
 
-    # Row order and per-key metadata (newest filing containing the key wins).
-    order = [r.key for r in newest.rows]
-    for _, ps in newest_first[1:]:
-        _insert_dropped_keys(order, ps)
-    meta = {}
+    # Row order and per-key metadata from the newest annual filing (the newest filing when
+    # there is none); then the other filings newest first, annual ones first for metadata.
+    annual_first = [fp for fp in newest_first if _is_annual_form(fp[0])]
+    lead = (annual_first or newest_first)[0][1]
+    order = [r.key for r in lead.rows]
     for _, ps in newest_first:
+        if ps is not lead:
+            _insert_dropped_keys(order, ps)
+    meta = {}
+    for _, ps in annual_first + [fp for fp in newest_first if not _is_annual_form(fp[0])]:
         for r in ps.rows:
             meta.setdefault(r.key, r)
-    newest_keys = {r.key for r in newest.rows}
+    lead_keys = {r.key for r in lead.rows}
+    annual_keys = {r.key for _, ps in annual_first for r in ps.rows}
+
+    def still_reported(k: str) -> bool:
+        return k in lead_keys or bool(annual_first) and k not in annual_keys
 
     # Per (period, key): the period's designated supplier, then the other filings with a
     # column for the period newest first; the first that contains the key supplies the
@@ -152,9 +167,11 @@ def merge_statements(parsed: list[tuple[Filing, ParsedStatement]],
             if hit:
                 value_src[k][period.label] = hit[0].accession
 
+    if legacy:      # labels without a period (no fy_ends entry) keep a None value
+        values = {k: {lb: v.get(lb) for lb in out_labels} for k, v in values.items()}
     rows = [MergedRow(key=k, tag=meta[k].tag, label=meta[k].label, indent=meta[k].indent,
                       is_abstract=meta[k].is_abstract, unit=meta[k].unit,
-                      values=values[k], still_reported=k in newest_keys,
+                      values=values[k], still_reported=still_reported(k),
                       value_src=value_src[k])
             for k in order]
     return MergedStatement(stype=newest.stype, currency=newest.currency,

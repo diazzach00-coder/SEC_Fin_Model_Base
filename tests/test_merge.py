@@ -334,3 +334,55 @@ def test_merged_statement_built_directly_gets_annual_periods():
     m = MergedStatement("IS", "USD", ["FY2024", "FY2025"], FY_ENDS, [], {})
     assert m.labels() == ["FY2024", "FY2025"]
     assert m.periods == annual_periods(["FY2024", "FY2025"], FY_ENDS)
+
+
+# ---- rulings after the Task 2 review ----
+def test_row_order_labels_and_still_reported_come_from_newest_annual_filing():
+    # The condensed 10-Q is the newest filing: it renames A, drops C and adds X. The 10-K
+    # still sets the order and labels; no 10-K row is "no longer reported"; X (10-Q only)
+    # sits after its 10-Q predecessor B and counts as reported.
+    k25 = stmt([(FYE_25, 12)], [row("A", "Revenues", [400.0]), row("B", "Cost", [300.0]),
+                                row("C", "Other", [5.0]), row("D", "Net", [95.0])])
+    q26 = stmt([(Q3_26, 3), (Q3_26, 9)], [row("A", "Total revenues", [110.0, 320.0]),
+                                          row("B", "Cost of sales", [80.0, 240.0]),
+                                          row("X", "Quarter-only item", [1.0, 2.0]),
+                                          row("D", "Net", [29.0, 78.0])])
+    m = merge_statements([(filing(2025), k25), (tenq(2026), q26)], [P_FY25, P_Q3_26, P_9M_26])
+    assert [r.key for r in m.rows] == ["A", "B", "X", "C", "D"]
+    assert all(r.still_reported for r in m.rows)
+    assert [r.label for r in m.rows] == ["Revenues", "Cost", "Quarter-only item", "Other", "Net"]
+    x = m.rows[2]
+    assert x.values == {"FY2025": None, "FY2026 Q3": 1.0, "FY2026 9M": 2.0}
+    assert m.rows[0].values == {"FY2025": 400.0, "FY2026 Q3": 110.0, "FY2026 9M": 320.0}
+
+
+def test_older_annual_only_row_still_flagged_when_a_10q_is_newest():
+    k24 = stmt(cols(2024), [row("A", "A", [1.0]), row("L", "Legacy", [2.0])])
+    k25 = stmt([(FYE_25, 12), (date(2024, 12, 31), 12)], [row("A", "A", [3.0, 1.0])])
+    q26 = stmt([(Q3_26, 3)], [row("A", "A", [4.0]), row("L", "Legacy", [0.5])])
+    m = merge_statements([(filing(2024), k24), (filing(2025), k25), (tenq(2026), q26)],
+                         [Period(date(2024, 12, 31), 12, "FY2024", "annual", 2024, None),
+                          P_FY25, P_Q3_26])
+    assert [r.key for r in m.rows] == ["A", "L"]
+    legacy = m.rows[1]
+    assert legacy.still_reported is False          # dropped from the newest 10-K
+    assert m.rows[0].still_reported is True
+
+
+def test_only_10qs_newest_10q_sets_order():
+    q25 = tenq_is(95.0, 90.0, 280.0, 270.0, year=2025)
+    q25.rows.append(row("Old", "Old", [1.0, 1.0, 1.0, 1.0]))
+    q26 = tenq_is(110.0, 99.0, 320.0, 290.0)
+    m = merge_statements([(tenq(2025), q25), (tenq(2026), q26)], [P_Q3_25, P_Q3_26])
+    assert [r.key for r in m.rows] == ["us-gaap_Revenues", "Old"]
+    assert m.rows[1].still_reported is False
+
+
+def test_legacy_label_missing_from_fy_ends_gets_no_period():
+    s = stmt(cols(2025), [row("A", "A", [1.0])])
+    m = merge_statements([(filing(2025), s)], ["FY2025", "FY2026"], FY_ENDS)
+    assert m.labels() == ["FY2025"]
+    assert all(p.end is not None for p in m.periods)
+    assert m.fy_labels == ["FY2025", "FY2026"]
+    assert m.rows[0].values == {"FY2025": 1.0, "FY2026": None}
+    assert list(m.rows[0].values) == ["FY2025", "FY2026"]
