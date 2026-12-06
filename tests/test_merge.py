@@ -386,3 +386,17 @@ def test_legacy_label_missing_from_fy_ends_gets_no_period():
     assert m.fy_labels == ["FY2025", "FY2026"]
     assert m.rows[0].values == {"FY2025": 1.0, "FY2026": None}
     assert list(m.rows[0].values) == ["FY2025", "FY2026"]
+
+
+def test_rows_differing_only_by_a_footnote_marker_merge_into_one_row():
+    # Two R-pages whose ending-cash labels differ only by a trailing "(a)" marker.
+    from sec_model.rfile import parse_rfile
+    from test_rfile import _cash_page
+    old = parse_rfile(_cash_page("Cash at end of period"), "CF", "u1")
+    new = parse_rfile(_cash_page("Cash at end of period (a)"), "CF", "u2")
+    merged = merge_statements([(filing(2025), new), (filing(2024), old)],
+                              ["FY2024", "FY2025"], FY_ENDS)
+    end_rows = [r for r in merged.rows if "end of period" in r.label]
+    assert len(end_rows) == 1
+    assert end_rows[0].values == {"FY2024": 4.0, "FY2025": 3.0}
+    assert end_rows[0].label == "Cash at end of period (a)"

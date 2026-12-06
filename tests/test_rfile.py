@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from sec_model.rfile import parse_rfile
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -214,3 +216,31 @@ def test_10q_cf_is_9m_only():
     assert _cols(s) == [(date(2026, 9, 30), 9), (date(2025, 9, 30), 9)]
     bs = parse_rfile(FIX("OKE_10Q/BS.htm"), "BS", "u")
     assert _cols(bs) == [(date(2026, 9, 30), None), (date(2025, 12, 31), None)]
+
+
+CASH_TAG = "us-gaap_CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"
+
+
+def _cash_page(end_label: str) -> str:
+    # The cash tag appears twice (beginning and end), so the end row's key carries its label.
+    return _table(
+        _row("Cash at beginning of period", CASH_TAG,
+             '<td class="nump">$ 1</td><td class="nump">$ 2</td>'),
+        _row(end_label, CASH_TAG, '<td class="nump">$ 3</td><td class="nump">$ 4</td>'),
+        title="CASH FLOWS - USD ($)")
+
+
+@pytest.mark.parametrize("marker", [" (a)", " (1)", "(b)", " (a)(b)", " (iv)"])
+def test_trailing_footnote_marker_is_not_part_of_the_row_key(marker):
+    # OKE's 10-Q labels the ending cash "... end of period (a)" while the 10-K has no marker;
+    # without this the merge keeps two ending-cash rows. The display label keeps the marker.
+    plain = parse_rfile(_cash_page("Cash at end of period"), "CF", "u")
+    marked = parse_rfile(_cash_page("Cash at end of period" + marker), "CF", "u")
+    assert plain.rows[1].key == marked.rows[1].key == f"{CASH_TAG}|Cash at end of period"
+    assert marked.rows[1].label == "Cash at end of period" + marker
+    assert plain.rows[0].key == CASH_TAG
+
+
+def test_parenthetical_words_stay_in_the_row_key():
+    s = parse_rfile(_cash_page("Cash at end of period (restated)"), "CF", "u")
+    assert s.rows[1].key == f"{CASH_TAG}|Cash at end of period (restated)"

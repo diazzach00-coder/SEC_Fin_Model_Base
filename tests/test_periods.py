@@ -97,3 +97,35 @@ def test_10q_amendment_replaces_slot():
 def test_select_periods_drops_duplicate_label():
     ann = _ann(2025)
     assert [p.label for p in select_periods(ann, ann + ann)] == ["FY2025"]
+
+
+def test_covered_periods_drops_quarters_no_income_statement_column_covers():
+    # FY2026 Q1-Q3 10-Qs are on file but only the Q3 one (with its 9M comparatives) was
+    # parsed: Q1/Q2 and their ytd periods go, Q3/9M stay, Q4* needs its 9M, LTM its parts.
+    from sec_model.periods import covered_periods
+    from sec_model.types import Column, ParsedStatement
+    annual = annual_periods(["FY2024", "FY2025"],
+                            {"FY2024": date(2024, 12, 31), "FY2025": date(2025, 12, 31)})
+    tenq = [q("a", date(2025, 9, 30)), q("b", date(2026, 3, 31)), q("c", date(2026, 6, 30)),
+            q("d", date(2026, 9, 30))]
+    quarterly = quarterly_periods(tenq, annual, 12, 31, 2)
+    assert [p.label for p in quarterly] == [
+        "FY2025 Q3", "FY2025 9M", "FY2025 Q4*", "FY2026 Q1", "FY2026 3M", "FY2026 Q2",
+        "FY2026 6M", "FY2026 Q3", "FY2026 9M", "LTM FY2026 Q3"]
+
+    def ps(cols):
+        return ParsedStatement("IS", "t", "USD", 1, 1, [Column(e, m, "") for e, m in cols],
+                               [], "u")
+    k = ps([(date(2025, 12, 31), 12), (date(2024, 12, 31), 12)])
+    q3 = ps([(date(2026, 9, 30), 3), (date(2025, 9, 30), 3), (date(2026, 9, 30), 9),
+             (date(2025, 9, 30), 9)])
+    kept = covered_periods(quarterly, [k, q3])
+    assert [p.label for p in kept] == ["FY2025 Q3", "FY2025 9M", "FY2025 Q4*", "FY2026 Q3",
+                                       "FY2026 9M", "LTM FY2026 Q3"]
+    # A filer with 9M-only income statements (no 3-month column) keeps the quarter: it is
+    # derived from the year-to-date columns.
+    ytd_only = ps([(date(2026, 9, 30), 9), (date(2025, 9, 30), 9)])
+    assert "FY2026 Q3" in [p.label for p in covered_periods(quarterly, [k, ytd_only])]
+    # Without the 10-K the Q4* and the LTM have no FY2025 component.
+    assert [p.label for p in covered_periods(quarterly, [q3])] == ["FY2025 Q3", "FY2025 9M",
+                                                                   "FY2026 Q3", "FY2026 9M"]

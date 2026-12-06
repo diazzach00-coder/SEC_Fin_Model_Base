@@ -20,6 +20,9 @@ _DATE = re.compile(r"\b([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),\s*(\d{4})")
 _DURATION = re.compile(r"(\d+)\s+Months?\s+Ended", re.I)
 _DEFREF = re.compile(r"defref_([\w\-]+)(?:=([\w\-]+))?")
 _FOOTNOTE = re.compile(r"\[\d+\]")
+# Trailing footnote markers a filer adds to a label in one filing but not another:
+# "... end of period (a)", "(1)", "(iv)", "(a)(b)". Kept in the label, left out of the key.
+_TRAILING_MARKER = re.compile(r"(\s*\((?:[a-z]|\d{1,2}|[ivx]{1,4})\))+$", re.I)
 _PAD_EM = re.compile(r"padding-left:\s*([\d.]+)\s*em", re.I)
 _SCALES = {"Millions": 1.0, "Thousands": 0.001, "Billions": 1000.0}
 _EMPTY = {"", "—", "–", "-"}
@@ -198,6 +201,10 @@ def _unit_of(tag: str, label: str, unit_hint, page_type: str | None) -> str:
 
 
 def _unique_key(tag: str, label: str, member: str | None, used: set[str]) -> str:
+    """Row key: the tag; ``tag|label`` when the tag repeats on the page (``|member`` under a
+    dimension). The label part drops trailing footnote markers so the same row keys alike
+    across filings."""
+    label = _TRAILING_MARKER.sub("", label).strip()
     if member:
         key = f"{tag}|{label}|{member}"
     elif tag not in used:

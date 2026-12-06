@@ -438,7 +438,7 @@ def test_writer_formulas_agree_with_fill_derived(okeq):
     cf = wb["CF (As Reported)"]
     begin = rows["CF"]["us-gaap_CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"]
     end_a = rows["CF"]["us-gaap_CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"
-                       "|Cash and cash equivalents at end of period (a)"]
+                       "|Cash and cash equivalents at end of period"]
     assert cf.cell(begin, 9).value == f'=IF(H{end_a}="","",H{end_a})'
     assert _eval(cf, f"I{begin}") == 1199.0
     # Every derived cell of every statement evaluates to fill_derived's number.

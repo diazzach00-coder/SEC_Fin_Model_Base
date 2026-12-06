@@ -333,15 +333,15 @@ def test_oke_end_to_end_quarter_ltm_and_missing_6m():
         _cell(pq["CF"], "us-gaap_DepreciationDepletionAndAmortization", Q3, 9)
     # Cash balance rows are copied: Q4* ending = the 10-K's ending cash, Q4* beginning =
     # the 9M ending cash; LTM ending = the 9M (2026) ending, beginning = the 9M (2025)
-    # ending. The 10-K and 10-Q ending rows have different keys ("... end of period" vs
-    # "... end of period (a)"), so each fills from its own filing's values.
-    k_end = by_label(cf, CASH + "|Cash and cash equivalents at end of period")
-    q_end = by_label(cf, CASH + "|Cash and cash equivalents at end of period (a)")
+    # ending. The 10-K labels the row "... end of period" and the 10-Q "... end of period
+    # (a)": the trailing marker is not part of the key, so the merge keeps ONE ending row.
+    assert len([r for r in cf.rows if "end of period" in r.label]) == 1
+    end = by_label(cf, CASH + "|Cash and cash equivalents at end of period")
     begin = by_label(cf, CASH)
-    assert k_end["FY2025 Q4*"] == k_end["FY2025"] == 78.0
-    assert begin["FY2025 Q4*"] == q_end["FY2025 9M"] == 1199.0
-    assert q_end["LTM FY2026 Q3"] == q_end["FY2026 9M"] == 4186.0
-    assert begin["LTM FY2026 Q3"] == q_end["FY2025 9M"] == 1199.0
+    assert end["FY2025 Q4*"] == end["FY2025"] == 78.0
+    assert begin["FY2025 Q4*"] == end["FY2025 9M"] == 1199.0
+    assert end["LTM FY2026 Q3"] == end["FY2026 9M"] == 4186.0
+    assert begin["LTM FY2026 Q3"] == end["FY2025 9M"] == 1199.0
     # BS: Q4* = the 10-K balance sheet; LTM = the latest quarter's.
     assets = by_label(stm["BS"], "us-gaap_Assets")
     assert assets["FY2025 Q4*"] == assets["FY2025"] == 66641.0

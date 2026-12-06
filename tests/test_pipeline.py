@@ -1,4 +1,8 @@
-"""Offline end-to-end build: the OKE fixture filing served through a fake SEC client."""
+"""Offline end-to-end build: the OKE fixture filings (10-K FY2025 and, with
+``FakeClient(quarterly=True)``, the FY2026 Q3 10-Q) served through a fake SEC client."""
+import json
+import zipfile
+from html import escape
 from io import BytesIO
 from pathlib import Path
 
@@ -6,40 +10,60 @@ import pytest
 import requests
 from openpyxl import load_workbook
 
+from sec_model.checks import run_checks
 from sec_model.pipeline import BuildResult, build
 from sec_model.types import UserFacingError
 
-FIXTURE = Path(__file__).parent / "fixtures" / "OKE"
+FIXTURES = Path(__file__).parent / "fixtures"
+FIXTURE = FIXTURES / "OKE"
+FIXTURE_10Q = FIXTURES / "OKE_10Q"
 CIK = 1039684
 ACCESSION = "0001039684-26-000012"
+ACCESSION_10Q = "0001039684-26-000039"          # FY2026 Q3, period end 2026-09-30
+ACCESSION_10Q_PRIOR = "0001039684-25-000040"    # FY2025 Q3: metadata only (folder serves nothing)
 FOLDER = f"https://www.sec.gov/Archives/edgar/data/{CIK}/{ACCESSION.replace('-', '')}/"
+FOLDER_10Q = f"https://www.sec.gov/Archives/edgar/data/{CIK}/{ACCESSION_10Q.replace('-', '')}/"
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 EXCHANGE_URL = "https://www.sec.gov/files/company_tickers_exchange.json"
 SUBMISSIONS_URL = f"https://data.sec.gov/submissions/CIK{CIK:010d}.json"
 FACTS_URL = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{CIK:010d}.json"
 
-SHEET_ORDER = ["Cover", "Checks", "Model", "Revenue Streams", "Drivers", "WACC", "DCF", "Mapping",
-               "IS (As Reported)", "BS (As Reported)", "CF (As Reported)", "Sources"]
+SHEET_ORDER = ["Cover", "AI Guide", "Checks", "Model", "Revenue Streams", "Drivers", "WACC",
+               "DCF", "Facts", "Notes", "Filings", "Mapping", "IS (As Reported)",
+               "BS (As Reported)", "CF (As Reported)", "Sources"]
+QUARTERLY_LABELS = ["FY2025 Q3", "FY2025 9M", "FY2025 Q4*", "FY2026 Q3", "FY2026 9M",
+                    "LTM FY2026 Q3"]
 
 
-def _submissions(form="10-K", prior_10k=False):
+def _submissions(form="10-K", prior_10k=False, quarterly=False):
     rows = [(ACCESSION, "2026-02-24", "2025-12-31", form, "oke-20251231.htm")]
     if prior_10k:   # a FY2024 10-K whose folder serves nothing (no FilingSummary)
         rows.insert(0, ("0001039684-25-000001", "2025-02-25", "2024-12-31", "10-K",
                         "oke-20241231.htm"))
+    if quarterly:
+        rows.insert(0, (ACCESSION_10Q_PRIOR, "2025-11-05", "2025-09-30", "10-Q", "p.htm"))
+        rows.append((ACCESSION_10Q, "2026-11-04", "2026-09-30", "10-Q", "oke-20260930.htm"))
     keys = ["accessionNumber", "filingDate", "reportDate", "form", "primaryDocument"]
     return {"filings": {"recent": {k: [r[i] for r in rows] for i, k in enumerate(keys)},
                         "files": []}}
 
 
-class FakeClient:
-    """Serves the OKE fixture for the URLs the pipeline requests; 404s everything else."""
+def _primary_html() -> str:
+    lines = (FIXTURE_10Q / "PRIMARY.txt").read_text(encoding="utf-8").splitlines()
+    return "<html><body>" + "".join(f"<div>{escape(ln)}</div>" for ln in lines) + "</body></html>"
 
-    def __init__(self, form="10-K", prior_10k=False):
+
+class FakeClient:
+    """Serves the OKE fixture for the URLs the pipeline requests; 404s everything else.
+    ``quarterly=True`` adds the FY2026 Q3 10-Q (statements, notes R11-R13 and R15, the
+    primary document) and a metadata-only FY2025 Q3 10-Q. ``calls`` records every URL."""
+
+    def __init__(self, form="10-K", prior_10k=False, quarterly=False):
+        self.calls: list[str] = []
         self.json = {
             TICKERS_URL: {"0": {"cik_str": CIK, "ticker": "OKE", "title": "ONEOK INC /NEW/"}},
             EXCHANGE_URL: {"fields": ["cik", "name", "ticker", "exchange"], "data": []},
-            SUBMISSIONS_URL: _submissions(form, prior_10k),
+            SUBMISSIONS_URL: _submissions(form, prior_10k, quarterly),
             FACTS_URL: {"facts": {"us-gaap": {}, "dei": {}}},
         }
         self.text = {
@@ -48,13 +72,28 @@ class FakeClient:
             FOLDER + "R7.htm": (FIXTURE / "BS.htm").read_text(encoding="utf-8"),
             FOLDER + "R9.htm": (FIXTURE / "CF.htm").read_text(encoding="utf-8"),
         }
+        if quarterly:
+            q = FIXTURE_10Q
+            self.text.update({
+                FOLDER_10Q + "FilingSummary.xml": (q / "FilingSummary.xml").read_text(encoding="utf-8"),
+                FOLDER_10Q + "R2.htm": (q / "IS.htm").read_text(encoding="utf-8"),
+                FOLDER_10Q + "R6.htm": (q / "BS.htm").read_text(encoding="utf-8"),
+                FOLDER_10Q + "R8.htm": (q / "CF.htm").read_text(encoding="utf-8"),
+                FOLDER_10Q + "R11.htm": (q / "NOTE_01.htm").read_text(encoding="utf-8"),
+                FOLDER_10Q + "R12.htm": (q / "NOTE_02.htm").read_text(encoding="utf-8"),
+                FOLDER_10Q + "R13.htm": (q / "NOTE_03.htm").read_text(encoding="utf-8"),
+                FOLDER_10Q + "R15.htm": (q / "NOTE_DEBT.htm").read_text(encoding="utf-8"),
+                FOLDER_10Q + "oke-20260930.htm": _primary_html(),
+            })
 
     def get_json(self, url: str) -> dict:
+        self.calls.append(url)
         if url not in self.json:
             raise requests.HTTPError(f"404 for {url}")
         return self.json[url]
 
     def get_text(self, url: str) -> str:
+        self.calls.append(url)
         if url not in self.text:
             raise requests.HTTPError(f"404 for {url}")
         return self.text[url]
@@ -201,3 +240,120 @@ def test_api_cross_check_reads_the_fact_from_the_years_supplier_filing():
     assert out["NetIncome"]["FY2020"] == pytest.approx(81.684)
     newest = _facts_values({"NetIncome": ni}, facts, "USD")      # no provenance: newest filed
     assert newest["NetIncome"]["FY2020"] == pytest.approx(-1155.789)
+
+
+# ---- quarterly history, notes and companions -----------------------------------------------
+@pytest.fixture(scope="module")
+def okeq() -> BuildResult:
+    messages: list[str] = []
+    r = build("OKE", "test admin@example.com", client=FakeClient(quarterly=True),
+              progress=messages.append, q_years=3, notes=True, companions=True)
+    assert messages == r.log
+    return r
+
+
+def test_quarterly_build_periods_statements_and_checks(okeq):
+    r = okeq
+    assert r.fy_labels == ["FY2024", "FY2025"]            # the annual window is untouched
+    assert r.fcst_labels == ["FY2026E", "FY2027E", "FY2028E", "FY2029E", "FY2030E"]
+    assert [p.label for p in r.periods] == ["FY2024", "FY2025", *QUARTERLY_LABELS]
+    assert r.q_years == 3
+    rev = next(row for row in r.statements["IS"].rows
+               if row.key == "us-gaap_RevenueFromContractWithCustomerExcludingAssessedTax")
+    assert rev.values["FY2026 Q3"] == 12455.0 and rev.values["FY2026 9M"] is not None
+    assert rev.values["FY2025 Q4*"] == 33629.0 - 24564.0 == 9065.0
+    assert rev.values["LTM FY2026 Q3"] == 43187.0
+    assert r.statements["IS"].sources["FY2025 Q4*"].form == "derived"
+    assert r.statements["BS"].sources["FY2026 Q3"].accession == ACCESSION_10Q
+    # The mapping carries the quarterly labels; the model and coverage use the annual subset.
+    assert set(QUARTERLY_LABELS) <= set(r.mapping["Revenue"])
+    assert set(r.forecast["BAL_CHECK"]) <= set(r.fy_labels) | set(r.fcst_labels)
+    assert not [c for c in r.checks if c.status == "FAIL"]
+    assert {c.name for c in r.checks} >= {"Derived Q4 outlier", "Cash roll-forward (discrete quarter)"}
+    assert {c.fy for c in r.checks if c.name == "BS balances"} >= {"FY2025", "FY2026 9M"}
+    assert any(m.startswith(f"FY2026 Q3 10-Q {ACCESSION_10Q} -> IS R2, BS R6, CF R8")
+               for m in r.log)
+    assert any("FY2025 Q3: no 10-Q with all three statements" in m for m in r.log)
+    assert all(m.isascii() for m in r.log)
+
+
+def test_quarterly_build_notes_filings_and_warnings(okeq):
+    r = okeq
+    by_title = {n.title: n for n in r.notes}
+    assert {"Summary of Significant Accounting Policies", "Acquisitions",
+            "Fair Value Measurements", "Debt", "MD&A", "Risk factors"} <= set(by_title)
+    debt = by_title["Debt"]
+    assert (debt.accession, debt.form, debt.fy, debt.q, debt.note_no) == (ACCESSION_10Q, "10-Q",
+                                                                          2026, 3, 5)
+    assert debt.r_file_url == FOLDER_10Q + "R15.htm" and debt.chars > 500
+    assert by_title["MD&A"].note_no == 0 and by_title["MD&A"].chars > 2000
+    rows = {f["accession"]: f for f in r.filings_rows}
+    assert set(rows) == {ACCESSION, ACCESSION_10Q}
+    assert rows[ACCESSION_10Q]["fiscal_year"] == 2026 and rows[ACCESSION_10Q]["fiscal_quarter"] == 3
+    assert rows[ACCESSION_10Q]["notes_count"] == 4 and rows[ACCESSION_10Q]["mdna_found"] is True
+    assert rows[ACCESSION]["fiscal_quarter"] is None and rows[ACCESSION]["statements_found"] == "IS/BS/CF"
+    assert rows[ACCESSION]["notes_count"] == 0 and rows[ACCESSION]["mdna_found"] is False
+    # Pages the fake client does not serve are warnings, never a failed build.
+    assert any("FY2026 Q3 10-Q: note 4 'RISK-MANAGEMENT" in w for w in r.warnings)
+    assert any(w.startswith("FY2025 10-K: ") and "not fetched" in w for w in r.warnings)
+    assert any("FY2025 10-K: primary document not fetched" in w for w in r.warnings)
+    facts = r.facts_rows
+    assert {f["period_label"] for f in facts} >= set(QUARTERLY_LABELS) | {"FY2026E"}
+    q4 = [f for f in facts if f["period_label"] == "FY2025 Q4*" and f["statement"] == "IS"]
+    assert q4 and all(f["source"] == "derived" and f["fiscal_quarter"] == 4 for f in q4)
+
+
+def test_quarterly_build_workbook_and_companions(okeq):
+    r = okeq
+    wb = load_workbook(BytesIO(r.xlsx))
+    assert wb.sheetnames == SHEET_ORDER
+    headers = {c.value for row in wb["IS (As Reported)"].iter_rows(max_row=6) for c in row}
+    assert {"FY2025", "FY2025 Q4*", "LTM FY2026 Q3", "FY2026 9M"} <= headers
+    assert wb["Notes"].max_row > 1 and wb["Facts"].max_row > 1 and wb["Filings"].max_row == 3
+    assert r.json_bytes and r.md_bytes and r.zip_bytes
+    data = json.loads(r.json_bytes)
+    assert data["ticker"] == "OKE" and len(data["notes"]) == len(r.notes)
+    assert [p["label"] for p in data["periods"]] == [p.label for p in r.periods]
+    assert b"## FY2026 Q3 10-Q (filed 2026-11-04)" in r.md_bytes
+    with zipfile.ZipFile(BytesIO(r.zip_bytes)) as z:
+        assert sorted(z.namelist()) == ["OKE_data.json", "OKE_model.xlsx", "OKE_notes.md"]
+        assert z.read("OKE_model.xlsx") == r.xlsx
+
+
+def test_quarterly_mode_without_companions_or_notes():
+    r = build("OKE", "test admin@example.com", client=FakeClient(quarterly=True),
+              progress=lambda m: None, q_years=3, notes=False, companions=False)
+    assert [p.label for p in r.periods] == ["FY2024", "FY2025", *QUARTERLY_LABELS]
+    assert r.notes == [] and r.json_bytes is None and r.md_bytes is None and r.zip_bytes is None
+    assert not any("note" in w for w in r.warnings)
+    assert {f["accession"] for f in r.filings_rows} == {ACCESSION, ACCESSION_10Q}
+    assert load_workbook(BytesIO(r.xlsx))["Notes"].max_row == 1
+
+
+def test_annual_only_mode_is_todays_behaviour():
+    # q_years=0, notes=False: the 10-Qs on file are never fetched, every period is annual,
+    # and the checks are exactly those of run_checks without periods.
+    client = FakeClient(quarterly=True)
+    r = build("OKE", "test admin@example.com", client=client, progress=lambda m: None,
+              q_years=0, notes=False, companions=False)
+    assert not any(FOLDER_10Q in u for u in client.calls)
+    assert [p.label for p in r.periods] == ["FY2024", "FY2025"] == r.fy_labels
+    assert all(p.kind == "annual" for p in r.periods)
+    assert r.notes == [] and r.warnings == [] and r.zip_bytes is None
+    assert {lb for by in r.mapping.values() for lb in by} == {"FY2024", "FY2025"}
+    todays = run_checks(r.statements, r.mapping, {})
+    assert [(c.name, c.fy, c.status) for c in r.checks] == [(c.name, c.fy, c.status) for c in todays]
+    wb = load_workbook(BytesIO(r.xlsx))
+    assert wb.sheetnames == SHEET_ORDER
+    assert wb["Notes"].max_row == 1
+    labels = {wb["Facts"].cell(i, 6).value for i in range(2, wb["Facts"].max_row + 1)}
+    assert labels == {"FY2024", "FY2025", "FY2026E", "FY2027E", "FY2028E", "FY2029E", "FY2030E"}
+    assert [f["accession"] for f in r.filings_rows] == [ACCESSION]
+
+
+def test_default_build_has_quarterly_on_and_the_old_result_fields(oke):
+    # The default call (as the tests above make it) runs with q_years=3 and notes=True; the
+    # fixture serves no 10-Q, so the periods stay annual and the AI sheets are still written.
+    assert oke.q_years == 3 and [p.label for p in oke.periods] == ["FY2024", "FY2025"]
+    assert oke.zip_bytes and oke.json_bytes
+    assert any("not fetched" in w for w in oke.warnings)     # 10-K note pages are not served
