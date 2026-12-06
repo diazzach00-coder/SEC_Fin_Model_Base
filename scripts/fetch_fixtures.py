@@ -7,14 +7,16 @@ tests/fixtures/<TICKER>/ as FilingSummary.xml, IS.htm, BS.htm, CF.htm.
 
 With --quarterly, the newest plain 10-Q instead, saved to tests/fixtures/<TICKER>_10Q/:
 FilingSummary.xml, IS.htm, BS.htm, CF.htm, the first three "Notes" R-pages as
-NOTE_01.htm..NOTE_03.htm, and the primary document's first 300 KB (cut at a </p> or
-</div> boundary) as PRIMARY.htm.
+NOTE_01.htm..NOTE_03.htm, and the primary document's full plain text (inline-XBRL header
+stripped, whitespace collapsed, capped at 800 KB) as PRIMARY.txt.
 """
 import argparse
 import html as htmllib
 import re
 import sys
 from pathlib import Path
+
+from bs4 import BeautifulSoup
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -24,7 +26,7 @@ from sec_model.edgar import (list_annual_filings, list_filings, locate_statement
 from sec_model.http import SecClient  # noqa: E402
 
 FIXTURES = ROOT / "tests" / "fixtures"
-PRIMARY_BYTES = 300 * 1024
+PRIMARY_TEXT_BYTES = 800 * 1024
 N_NOTES = 3
 
 
@@ -43,14 +45,28 @@ def newest_10k(filings):
     return (plain or filings)[-1]  # list_annual_filings sorts oldest -> newest
 
 
-def trim_html(raw: bytes, limit: int = PRIMARY_BYTES) -> str:
-    """The first ``limit`` bytes of an HTML document, cut after the last </p> or </div>
-    (after the last ">" when the head is all inline-XBRL header and has neither)."""
-    text = raw[:limit].decode("utf-8", errors="ignore")
-    low = text.lower()
-    cut = max((low.rfind(tag) + len(tag) for tag in ("</p>", "</div>") if tag in low),
-              default=low.rfind(">") + 1)
-    return text[:cut] if cut > 0 else text
+def primary_text(raw: bytes, limit: int = PRIMARY_TEXT_BYTES) -> str:
+    """Plain text of an HTML primary document: the inline-XBRL hidden header, scripts and
+    styles removed; whitespace collapsed to single spaces within lines; runs of blank lines
+    collapsed to one; cut at the last line break within ``limit`` UTF-8 bytes."""
+    soup = BeautifulSoup(raw, "html.parser")
+    for tag in soup.find_all(["ix:header", "script", "style"]):
+        tag.decompose()
+    lines, blank = [], False
+    for line in soup.get_text("\n").splitlines():
+        line = " ".join(line.split())
+        if line:
+            lines.append(line)
+            blank = False
+        elif not blank and lines:
+            lines.append("")
+            blank = True
+    text = "\n".join(lines).strip() + "\n"
+    data = text.encode("utf-8")
+    if len(data) > limit:
+        head = data[:limit].decode("utf-8", errors="ignore")
+        text = head[:head.rfind("\n") + 1]
+    return text
 
 
 def save_statements(client, filing, out: Path) -> str:
@@ -91,9 +107,10 @@ def fetch_quarterly(client, ticker: str) -> None:
         page = client.get_text(filing.folder_url + rep.html_file)
         (out / f"NOTE_{i:02d}.htm").write_text(page, encoding="utf-8")
         print(f"   NOTE_{i:02d}: {rep.html_file} [{rep.short_name}]")
-    primary = trim_html(client.get_bytes(filing.folder_url + filing.primary_doc))
-    (out / "PRIMARY.htm").write_text(primary, encoding="utf-8")
-    print(f"   PRIMARY: {filing.primary_doc} ({len(primary.encode('utf-8'))} bytes kept)")
+    primary = primary_text(client.get_bytes(filing.folder_url + filing.primary_doc))
+    (out / "PRIMARY.txt").write_text(primary, encoding="utf-8", newline="\n")
+    print(f"   PRIMARY: {filing.primary_doc} -> PRIMARY.txt "
+          f"({len(primary.encode('utf-8'))} bytes of plain text)")
     print(f"   README: {ticker.upper()}_10Q - {filing.form} acc {filing.accession}, "
           f"period end {filing.report_date}")
 

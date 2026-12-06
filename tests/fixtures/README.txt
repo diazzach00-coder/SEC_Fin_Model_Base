@@ -10,8 +10,12 @@ EPD   - Balance Sheet (R3) is listed before the Income Statement (R5); CF R7.
 ET    - standard December FYE; IS R4, BS R2, CF R7.
 
 10-Q folders (scripts/fetch_fixtures.py --quarterly; newest plain 10-Q at fetch time): FilingSummary.xml,
-IS/BS/CF R-pages, the first three "Notes" R-pages (NOTE_01..03.htm) and the primary document's first
-300 KB cut at a tag boundary (PRIMARY.htm; mostly the inline-XBRL header, then the cover/front matter).
+IS/BS/CF R-pages, the first three "Notes" R-pages (NOTE_01..03.htm) and PRIMARY.txt.
+PRIMARY.txt is PLAIN TEXT, not HTML: the primary document's full text (BeautifulSoup get_text with
+the inline-XBRL hidden header, scripts and styles removed; whitespace collapsed within lines; runs
+of blank lines collapsed to one; capped at 800 KB). It holds the whole MD&A (Part I, Item 2).
 
-OKE_10Q - 10-Q acc 0001039684-26-000039, period end 2026-09-30; IS R2, BS R6, CF R8; notes R11-R13.
-EPD_10Q - 10-Q acc 0001061219-26-000031, period end 2026-09-30; IS R4, BS R2, CF R6; notes R8-R10.
+OKE_10Q - 10-Q acc 0001039684-26-000039, period end 2026-09-30; IS R2, BS R6, CF R8; notes R11-R13;
+          PRIMARY.txt plain text, 158 KB, MD&A heading at byte 76,458.
+EPD_10Q - 10-Q acc 0001061219-26-000031, period end 2026-09-30; IS R4, BS R2, CF R6; notes R8-R10;
+          PRIMARY.txt plain text, 258 KB, MD&A heading at byte 115,353.
