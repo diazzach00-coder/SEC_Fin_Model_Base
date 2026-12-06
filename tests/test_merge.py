@@ -196,3 +196,141 @@ def test_supplier_filing_values_first_and_lacking_keys_from_others():
     assert m.sources["FY2024"].accession == f25.accession
     legacy = next(r for r in m.rows if r.key == "Legacy")   # key fallback still works
     assert legacy.values["FY2024"] == 5.0 and legacy.value_src["FY2024"] == f24.accession
+
+
+# ---- merge by period (10-Q quarter / year-to-date columns) ----
+from sec_model.merge import designated_suppliers  # noqa: E402
+from sec_model.periods import annual_periods  # noqa: E402
+from sec_model.types import Period  # noqa: E402
+
+Q3_26, Q3_25, FYE_25 = date(2026, 9, 30), date(2025, 9, 30), date(2025, 12, 31)
+P_FY25 = Period(FYE_25, 12, "FY2025", "annual", 2025, None)
+P_Q3_25 = Period(Q3_25, 3, "FY2025 Q3", "quarter", 2025, 3,
+                 fallback_recipe=("minus", "FY2025 9M", "FY2025 6M"))
+P_9M_25 = Period(Q3_25, 9, "FY2025 9M", "ytd", 2025, 3)
+P_Q4_25 = Period(FYE_25, 3, "FY2025 Q4*", "derived_q", 2025, 4,
+                 recipe=("minus", "FY2025", "FY2025 9M"))
+P_Q3_26 = Period(Q3_26, 3, "FY2026 Q3", "quarter", 2026, 3,
+                 fallback_recipe=("minus", "FY2026 9M", "FY2026 6M"))
+P_9M_26 = Period(Q3_26, 9, "FY2026 9M", "ytd", 2026, 3)
+P_LTM = Period(Q3_26, 12, "LTM FY2026 Q3", "ltm", 2026, 3,
+               recipe=("ltm", "FY2025", "FY2026 9M", "FY2025 9M"))
+PERIODS = [P_FY25, P_Q3_25, P_9M_25, P_Q4_25, P_Q3_26, P_9M_26, P_LTM]
+
+
+def tenq(year, accession=None):
+    return Filing(cik=1, accession=accession or f"0000000001-{year % 100}-000039", form="10-Q",
+                  filing_date=date(year, 10, 30), report_date=date(year, 9, 30),
+                  primary_doc="q.htm")
+
+
+def tenq_is(rev_q, rev_q_prior, rev_9m, rev_9m_prior, year=2026):
+    return stmt([(date(year, 9, 30), 3), (date(year - 1, 9, 30), 3),
+                 (date(year, 9, 30), 9), (date(year - 1, 9, 30), 9)],
+                [row("us-gaap_Revenues", "Revenues", [rev_q, rev_q_prior, rev_9m, rev_9m_prior])])
+
+
+def test_merge_by_period_matches_ytd_and_quarter():
+    k25 = stmt([(FYE_25, 12), (date(2024, 12, 31), 12)],
+               [row("us-gaap_Revenues", "Revenues", [400.0, 380.0])])
+    q26 = tenq_is(110.0, 99.0, 320.0, 290.0)
+    f_k, f_q = filing(2025), tenq(2026)
+    m = merge_statements([(f_k, k25), (f_q, q26)], PERIODS)
+    rev = m.rows[0]
+    assert rev.values == {"FY2025": 400.0, "FY2025 Q3": 99.0, "FY2025 9M": 290.0,
+                          "FY2025 Q4*": None, "FY2026 Q3": 110.0, "FY2026 9M": 320.0,
+                          "LTM FY2026 Q3": None}
+    assert rev.value_src == {"FY2025": f_k.accession, "FY2025 Q3": f_q.accession,
+                             "FY2025 9M": f_q.accession, "FY2026 Q3": f_q.accession,
+                             "FY2026 9M": f_q.accession}
+    assert set(m.sources) == {"FY2025", "FY2025 Q3", "FY2025 9M", "FY2026 Q3", "FY2026 9M"}
+    assert m.sources["FY2026 9M"].form == "10-Q"
+    assert m.periods == PERIODS and m.labels() == [p.label for p in PERIODS]
+    assert m.fy_labels == ["FY2025"] and m.fy_ends == {"FY2025": FYE_25}
+
+
+def test_merge_by_period_bs_instant_matches_every_period_with_that_end():
+    bs = stmt([(Q3_26, None), (FYE_25, None)], [row("us-gaap_Assets", "Assets", [9.0, 8.0])],
+              stype="BS")
+    m = merge_statements([(tenq(2026), bs)], PERIODS)
+    assert m.rows[0].values == {"FY2025": 8.0, "FY2025 Q3": None, "FY2025 9M": None,
+                                "FY2025 Q4*": None, "FY2026 Q3": 9.0, "FY2026 9M": 9.0,
+                                "LTM FY2026 Q3": None}
+
+
+def test_merge_by_period_derived_never_matches_a_column():
+    # A 10-K with a 3-month column at year end must not fill the derived Q4*.
+    k = stmt([(FYE_25, 3), (FYE_25, 12)], [row("A", "A", [1.0, 4.0])])
+    m = merge_statements([(filing(2025), k)], [P_FY25, P_Q4_25])
+    assert m.rows[0].values == {"FY2025": 4.0, "FY2025 Q4*": None}
+    assert "FY2025 Q4*" not in m.sources
+
+
+def test_merge_by_period_newest_10q_wins_and_supplier_first():
+    q25 = tenq_is(95.0, 90.0, 280.0, 270.0, year=2025)
+    q26 = tenq_is(110.0, 99.0, 320.0, 290.0)
+    f25, f26 = tenq(2025), tenq(2026)
+    m = merge_statements([(f25, q25), (f26, q26)], [P_Q3_25, P_9M_25, P_Q3_26])
+    assert m.rows[0].values == {"FY2025 Q3": 99.0, "FY2025 9M": 290.0, "FY2026 Q3": 110.0}
+    m = merge_statements([(f25, q25), (f26, q26)], [P_Q3_25, P_9M_25, P_Q3_26],
+                         suppliers={"FY2025 9M": f25.accession})
+    assert m.rows[0].values == {"FY2025 Q3": 99.0, "FY2025 9M": 280.0, "FY2026 Q3": 110.0}
+    assert m.sources["FY2025 9M"].accession == f25.accession
+
+
+def _tenq_set(year, cf_3m=False, cf_9m=True):
+    e, p = date(year, 9, 30), date(year - 1, 9, 30)
+    cf_cols = ([(e, 3)] if cf_3m else []) + ([(e, 9), (p, 9)] if cf_9m else [])
+    return {"IS": tenq_is(1.0, 1.0, 1.0, 1.0, year=year),
+            "CF": stmt(cf_cols, [], stype="CF"),
+            "BS": stmt([(e, None), (date(year - 1, 12, 31), None)], [], stype="BS")}
+
+
+def test_quarter_period_supplier_needs_is_and_bs_only():
+    f26 = tenq(2026)
+    # CF has no 3-month column: the quarter still gets its supplier, the ytd needs the 9M CF.
+    sup = designated_suppliers([(f26, _tenq_set(2026))], periods=[P_Q3_26, P_9M_26, P_LTM])
+    assert sup == {"FY2026 Q3": f26.accession, "FY2026 9M": f26.accession}
+    sup = designated_suppliers([(f26, _tenq_set(2026, cf_9m=False))],
+                               periods=[P_Q3_26, P_9M_26])
+    assert sup == {"FY2026 Q3": f26.accession}
+
+
+def test_ytd_supplier_is_newest_filing_with_the_balance_sheet():
+    # The FY2026 10-Q has FY2025 9M IS/CF comparatives but its BS stops at 2025-12-31,
+    # so the FY2025 9M supplier is the FY2025 10-Q.
+    f25, f26 = tenq(2025), tenq(2026)
+    sup = designated_suppliers([(f25, _tenq_set(2025)), (f26, _tenq_set(2026))],
+                               periods=[P_9M_25, P_Q3_25, P_9M_26])
+    assert sup == {"FY2025 9M": f25.accession, "FY2025 Q3": f25.accession,
+                   "FY2026 9M": f26.accession}
+
+
+def test_old_fy_call_shape_unchanged():
+    old = stmt(cols(2024, 2023), [row("A", "A", [1.0, 2.0]), row("B", "B", [5.0, 6.0])])
+    new = stmt(cols(2025, 2024), [row("A", "A", [3.0, 4.0])])
+    f_old, f_new = filing(2024), filing(2025)
+    parsed = [(f_old, old), (f_new, new)]
+    labels = ["FY2023", "FY2024", "FY2025"]
+    legacy = merge_statements(parsed, labels, FY_ENDS, {"FY2024": f_old.accession})
+    kw = merge_statements(parsed, fy_labels=labels, fy_ends=FY_ENDS,
+                          suppliers={"FY2024": f_old.accession})
+    by_period = merge_statements(parsed, annual_periods(labels, FY_ENDS),
+                                 suppliers={"FY2024": f_old.accession})
+    assert legacy == kw == by_period
+    assert [r.values for r in legacy.rows] == [{"FY2023": 2.0, "FY2024": 1.0, "FY2025": 3.0},
+                                               {"FY2023": 6.0, "FY2024": 5.0, "FY2025": None}]
+    assert legacy.fy_labels == labels and legacy.fy_ends == FY_ENDS
+    assert legacy.periods == annual_periods(labels, FY_ENDS)
+    assert legacy.labels() == labels
+    assert legacy.sources["FY2024"].accession == f_old.accession
+    assert (designated_suppliers([(f_new, {"IS": new})], FY_ENDS)
+            == designated_suppliers([(f_new, {"IS": new})],
+                                    periods=annual_periods(list(FY_ENDS), FY_ENDS)) == {})
+
+
+def test_merged_statement_built_directly_gets_annual_periods():
+    from sec_model.types import MergedStatement
+    m = MergedStatement("IS", "USD", ["FY2024", "FY2025"], FY_ENDS, [], {})
+    assert m.labels() == ["FY2024", "FY2025"]
+    assert m.periods == annual_periods(["FY2024", "FY2025"], FY_ENDS)

@@ -102,17 +102,28 @@ class MergedRow:
     unit: str
     values: dict            # dict[str, float | None]  fy_label -> value
     still_reported: bool
-    value_src: dict = field(default_factory=dict)   # fy_label -> accession that supplied it
+    value_src: dict = field(default_factory=dict)   # period label -> accession that supplied it
 
 
 @dataclass
 class MergedStatement:
     stype: str
     currency: str
-    fy_labels: list         # oldest -> newest
+    fy_labels: list         # annual period labels, oldest -> newest
     fy_ends: dict           # fy_label -> date
-    rows: list              # list[MergedRow]
-    sources: dict           # fy_label -> SourceRec
+    rows: list              # list[MergedRow]; values keyed by Period.label
+    sources: dict           # period label -> SourceRec
+    periods: list = field(default_factory=list)   # list[Period], ordered as sheets show them
+
+    def __post_init__(self):
+        # Built without periods (old shape): the annual periods of fy_labels/fy_ends.
+        if not self.periods and all(lb in self.fy_ends and lb[2:].isdigit()
+                                    for lb in self.fy_labels):
+            self.periods = [Period(end=self.fy_ends[lb], months=12, label=lb, kind="annual",
+                                   fy=int(lb[2:]), q=None) for lb in self.fy_labels]
+
+    def labels(self) -> list:
+        return [p.label for p in self.periods]
 
 
 @dataclass

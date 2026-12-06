@@ -193,3 +193,24 @@ def test_non_numeric_cells_are_none():
     rows = [_row(f"R{i}", f"us-gaap_X{i}", c + '<td class="nump">1</td>') for i, c in enumerate(cells)]
     s = parse_rfile(_table(*rows), "IS", "u")
     assert [r.values for r in s.rows] == [[None, 1.0]] * len(cells)
+
+
+# ---- 10-Q statement pages (OKE 10-Q for the quarter ended 2026-09-30) ----
+def _cols(s):
+    return [(c.end, c.months) for c in s.columns]
+
+
+def test_10q_is_has_3m_and_9m_columns():
+    from datetime import date
+    s = parse_rfile(FIX("OKE_10Q/IS.htm"), "IS", "u")
+    assert _cols(s) == [(date(2026, 9, 30), 3), (date(2025, 9, 30), 3),
+                        (date(2026, 9, 30), 9), (date(2025, 9, 30), 9)]
+    assert s.money_scale == 1 and s.currency == "USD"
+
+
+def test_10q_cf_is_9m_only():
+    from datetime import date
+    s = parse_rfile(FIX("OKE_10Q/CF.htm"), "CF", "u")
+    assert _cols(s) == [(date(2026, 9, 30), 9), (date(2025, 9, 30), 9)]
+    bs = parse_rfile(FIX("OKE_10Q/BS.htm"), "BS", "u")
+    assert _cols(bs) == [(date(2026, 9, 30), None), (date(2025, 12, 31), None)]
