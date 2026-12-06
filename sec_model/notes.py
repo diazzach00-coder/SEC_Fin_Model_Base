@@ -48,13 +48,21 @@ _CURRENCY_CELL = {"$", "US$", "C$", "CAD$", "€", "£", "¥"}
 _TRAILER_CELL = {")", "%", ")%", "%)"}
 
 
+def _tidy_line(line: str) -> str:
+    s = line.strip()
+    if s.startswith("| ") and s.endswith(" |"):
+        return s
+    return _SPACES.sub(" ", s)
+
+
 def _tidy(text: str) -> str:
-    """Footnote markers and non-breaking spaces out; spaces collapsed; lines stripped;
-    3+ newlines down to 2; outer whitespace stripped."""
+    """Footnote markers and non-breaking spaces out; spaces collapsed (except in ``| … |``
+    table lines, whose cells are already tidy and whose empty cells are ``|  |``); lines
+    stripped; 3+ newlines down to 2; outer whitespace stripped."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = text.replace("\xa0", " ").replace("​", "").replace("﻿", "")
     text = _FOOTNOTE.sub("", text)
-    text = "\n".join(_SPACES.sub(" ", ln).strip() for ln in text.split("\n"))
+    text = "\n".join(_tidy_line(ln) for ln in text.split("\n"))
     return _MANY_NL.sub("\n\n", text).strip()
 
 
@@ -62,32 +70,81 @@ def _cell_text(cell: Tag) -> str:
     return " ".join(_FOOTNOTE.sub("", _flatten(cell).replace("\xa0", " ")).split())
 
 
+def _colspan(td: Tag) -> int:
+    try:
+        return min(max(int(str(td.get("colspan", "1")).strip()), 1), 1000)
+    except ValueError:
+        return 1
+
+
+def _merge_symbols(cells: list[list]) -> None:
+    """In place, over one row's [text, start, span] cells: a lone currency symbol is moved
+    onto the next non-empty cell, a lone ')' / '%' onto the previous one."""
+    pending, last = "", None
+    for c in cells:
+        t = c[0]
+        if not t:
+            continue
+        if t in _CURRENCY_CELL:
+            pending += t
+            c[0] = ""
+        elif t in _TRAILER_CELL and last is not None and not pending:
+            last[0] += t
+            c[0] = ""
+        else:
+            c[0] = pending + t
+            pending, last = "", c
+    if pending:                            # a trailing symbol with nothing after it stays put
+        for c in reversed(cells):
+            if not c[0]:
+                c[0] = pending
+                break
+
+
 def _table_lines(table: Tag) -> str:
-    """One ``| cell | cell |`` line per non-empty row; empty spacer cells dropped, a lone
-    currency symbol joined to the next cell and a lone ')' / '%' to the previous one."""
-    out = []
+    """The table as ``| cell | cell |`` lines, every line with the same number of cells.
+
+    Cells are laid on a grid by colspan; '$' cells are joined to the next value and ')' / '%'
+    to the previous one. Grid columns that are empty in every row are dropped. A spanning
+    cell (a header over its value column, a "(Millions of dollars)" line) is written once,
+    in the first kept column it covers; the rest of the row is padded with empty cells
+    (``|  |``). Rows with no text at all are left out."""
+    rows: list[list[list]] = []
     for tr in table.find_all("tr"):
         if tr.find_parent("table") is not table:
             continue                       # rows of a nested table are flattened in their cell
-        cells: list[str] = []
-        pending = ""
+        cells, col = [], 0
         for td in tr.find_all(["td", "th"], recursive=False):
-            t = _cell_text(td)
-            if not t:
+            span = _colspan(td)
+            cells.append([_cell_text(td), col, span])
+            col += span
+        _merge_symbols(cells)
+        if any(c[0] for c in cells):
+            rows.append(cells)
+    if not rows:
+        return "\n"
+    # Anchor columns: those of single-column cells, plus the start of any spanning cell that
+    # covers none of them (a label column laid out with colspan). A spanning cell lands on
+    # its own start when that is an anchor (a full-width footnote line stays in the label
+    # column), else on the first anchor it covers (a date header over its value column).
+    texts = [(text, start, span) for r in rows for text, start, span in r if text]
+    single = {start for text, start, span in texts if span == 1}
+    anchors = single | {start for text, start, span in texts
+                        if not any(start <= k < start + span for k in single)}
+    ordered = sorted(anchors)
+    placed: list[dict[int, str]] = []
+    for r in rows:
+        m: dict[int, str] = {}
+        for text, start, span in r:
+            if not text:
                 continue
-            if t in _CURRENCY_CELL:
-                pending += t
-                continue
-            if t in _TRAILER_CELL and cells and not pending:
-                cells[-1] += t
-                continue
-            cells.append(pending + t)
-            pending = ""
-        if pending:
-            cells.append(pending)
-        if cells:
-            out.append("| " + " | ".join(cells) + " |")
-    return "\n\n" + "\n".join(out) + "\n\n" if out else "\n"
+            col = start if start in anchors else next(
+                (k for k in ordered if start <= k < start + span), start)
+            m[col] = f"{m[col]} {text}" if col in m else text
+        placed.append(m)
+    cols = ordered
+    out = ["| " + " | ".join(m.get(c, "") for c in cols) + " |" for m in placed]
+    return "\n\n" + "\n".join(out) + "\n\n"
 
 
 def _flatten(node) -> str:
@@ -276,7 +333,7 @@ def collect(client, filing: Filing, reports: list[ReportEntry], *, ticker: str, 
             progress: Callable[[str], None] | None = None) -> tuple[list[NoteRecord], list[str]]:
     """Every note page of ``filing`` (``edgar.note_reports`` order, ``note_no`` 1-based) and,
     with ``include_mdna``, its MD&A / risk factors (``note_no`` 0). A page that cannot be
-    fetched, or an MD&A that cannot be found, is a warning; nothing raises."""
+    fetched or parsed, or an MD&A that cannot be found, is a warning; nothing raises."""
     tag = f"FY{fy} Q{q} {filing.form}" if q else f"FY{fy} {filing.form}"
     records: list[NoteRecord] = []
     warnings: list[str] = []
@@ -288,8 +345,12 @@ def collect(client, filing: Filing, reports: list[ReportEntry], *, ticker: str, 
         except requests.RequestException as exc:
             warnings.append(f"{tag}: note {no} '{entry.short_name}' not fetched ({exc})")
             continue
-        records.append(parse_note_page(html, ticker=ticker, filing=filing, fy=fy, q=q,
-                                       note_no=no, title=entry.short_name, r_file_url=url))
+        try:
+            records.append(parse_note_page(html, ticker=ticker, filing=filing, fy=fy, q=q,
+                                           note_no=no, title=entry.short_name, r_file_url=url))
+        except Exception as exc:  # a page we cannot parse costs that note, never the build
+            warnings.append(f"{tag}: note {no} '{entry.short_name}' not parsed "
+                            f"({type(exc).__name__}: {exc})")
     if progress:
         progress(f"{tag}: {len(records)} of {len(entries)} notes")
 
@@ -302,7 +363,11 @@ def collect(client, filing: Filing, reports: list[ReportEntry], *, ticker: str, 
         except requests.RequestException as exc:
             warnings.append(f"{tag}: primary document not fetched ({exc})")
             return records, warnings
-        sections = extract_mdna(html, filing.form)
+        try:
+            sections = extract_mdna(html, filing.form)
+        except Exception as exc:  # documented never to raise; belt and braces
+            warnings.append(f"{tag}: primary document not parsed ({type(exc).__name__}: {exc})")
+            sections = {}
         for title, text in sections.items():
             records.append(_record(ticker, filing, fy, q, 0, title, text, url))
         if "MD&A" not in sections:

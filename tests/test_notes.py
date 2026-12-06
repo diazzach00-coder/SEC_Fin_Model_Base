@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 import requests
+from bs4 import BeautifulSoup
 
 from sec_model import notes
 from sec_model.edgar import ReportEntry, note_reports, parse_filing_summary
@@ -70,9 +71,30 @@ def test_parse_note_page_titles_and_record_fields(ticker_dir, i):
     assert rec.chars == len(rec.text) > 500
     assert "<" not in rec.text and "\xa0" not in rec.text and "&nbsp;" not in rec.text
     assert not re.search(r"\[\d+\]", rec.text)
-    assert "\n\n\n" not in rec.text and "  " not in rec.text
+    assert "\n\n\n" not in rec.text
+    # Double spaces only as empty table cells ("|  |").
+    assert not any("  " in ln for ln in rec.text.splitlines() if not ln.startswith("| "))
+    assert not any("  " in re.sub(r"\|  (?=\|)", "| ", ln) for ln in rec.text.splitlines())
     assert rec.text == rec.text.strip()
     assert not rec.truncated_in_workbook
+    for block in _table_blocks(rec.text):
+        assert len({ln.count("|") for ln in block}) == 1, block
+
+
+def _table_blocks(text: str) -> list[list[str]]:
+    """Runs of consecutive ``| … |`` lines (one flattened table each)."""
+    blocks, cur = [], []
+    for ln in text.splitlines() + [""]:
+        if ln.startswith("| ") and ln.endswith(" |"):
+            cur.append(ln)
+        elif cur:
+            blocks.append(cur)
+            cur = []
+    return blocks
+
+
+def _cells(line: str) -> list[str]:
+    return [c.strip() for c in line[1:-1].split("|")]
 
 
 def test_parse_note_page_oke_titles():
@@ -96,8 +118,15 @@ def test_parse_note_page_epd_table_row():
     _, rec = _parse("EPD_10Q", 3, ticker="EPD")
     assert rec.title == "Inventories"
     assert "| NGLs | $3,706 | $2,923 |" in rec.text.splitlines()
-    # "September 30,<br>2026</br>": html.parser nests the year inside the br element.
-    assert "| September 30, 2026 | December 31, 2025 |" in rec.text.splitlines()
+    # "September 30,<br>2026</br>": html.parser nests the year inside the br element. The
+    # header keeps an empty label cell, so the dates sit over their value columns.
+    assert "|  | September 30, 2026 | December 31, 2025 |" in rec.text.splitlines()
+    # Two-level header: each period spans two value columns, padded with an empty cell.
+    lines = rec.text.splitlines()
+    assert "|  | For the Three Months Ended September 30, |  | " \
+           "For the Nine Months Ended September 30, |  |" in lines
+    assert "|  | 2026 | 2025 | 2026 | 2025 |" in lines
+    assert "| Cost of sales (1) | $13,993 | $8,590 | $38,831 | $28,494 |" in lines
 
 
 def test_parse_note_page_title_from_page_when_not_given():
@@ -125,6 +154,15 @@ def test_parse_debt_note_fixture(ticker_dir, short_name, title):
     rows = [ln for ln in rec.text.splitlines() if ln.startswith("| ") and ln.endswith(" |")]
     assert any(re.search(r"\| \$?[\d,]+ \|$", ln) for ln in rows)   # a row ending in a value
     assert "<" not in rec.text and "\xa0" not in rec.text and "\n\n\n" not in rec.text
+    # Every row of a flattened table has the same number of cells; the first table's header
+    # row is as wide as its data rows.
+    blocks = _table_blocks(rec.text)
+    assert blocks
+    for block in blocks:
+        assert len({len(_cells(ln)) for ln in block}) == 1, block
+    first = blocks[0]
+    header, data = first[0], [ln for ln in first if re.search(r"\d", _cells(ln)[-1])]
+    assert data and _cells(header)[0] == "" and len(_cells(header)) == len(_cells(data[0]))
 
 
 def test_parse_debt_note_rows():
@@ -132,11 +170,36 @@ def test_parse_debt_note_rows():
                                 fy=2026, q=3, note_no=5, title="DEBT", r_file_url="u")
     assert "| $500 at 4.0% due July 2027 | $500 |" in oke.text.splitlines()
     assert "| Current maturities of long-term debt | $1,500 |" in oke.text.splitlines()
+    # The units line keeps its empty label cell instead of shifting under the labels.
+    assert "|  | (Millions of dollars) |" in oke.text.splitlines()
+    assert "| Cash tender offers accepted (a): |  |" in oke.text.splitlines()
     epd = notes.parse_note_page(_read("EPD_10Q/NOTE_DEBT.htm"), ticker="EPD", filing=_filing(),
                                 fy=2026, q=3, note_no=7, title="Debt Obligations",
                                 r_file_url="u")
-    assert "| Senior Notes HHH, 4.60% fixed-rate, due January 2027 | 1,000 | 1,000 |" in \
-        epd.text.splitlines()
+    lines = epd.text.splitlines()
+    assert "| Senior Notes HHH, 4.60% fixed-rate, due January 2027 | 1,000 | 1,000 |" in lines
+    assert "|  | September 30, 2026 | December 31, 2025 |" in lines
+    assert "| EPO senior debt obligations: |  |  |" in lines
+    # Maturity table: a header spanning the payment columns lands on the first of them.
+    assert "|  | Total | Remainder of 2026 | 2027 | 2028 | 2029 | 2030 | Thereafter |" in lines
+    assert "| Total | $33,742 | $660 | $1,575 | $1,800 | $1,250 | $1,250 | $27,207 |" in lines
+
+
+def test_table_flattening_aligns_columns():
+    html = ("<table>"
+            "<tr><td colspan='3'></td><td colspan='3'>2026</td><td colspan='3'>2025</td></tr>"
+            "<tr><td colspan='3'>Revenue</td><td>$</td><td>10</td><td></td>"
+            "<td>$</td><td>(4</td><td>)</td></tr>"
+            "<tr><td colspan='3'>Other</td><td></td><td></td><td></td>"
+            "<td></td><td>7</td><td></td></tr>"
+            "<tr><td colspan='9'>&#160;</td></tr>"
+            "<tr><td colspan='9'>(a) A footnote line.</td></tr>"
+            "</table>")
+    text = notes._tidy(notes._flatten(BeautifulSoup(html, "html.parser")))
+    assert text.splitlines() == ["|  | 2026 | 2025 |",
+                                 "| Revenue | $10 | $(4) |",
+                                 "| Other |  | 7 |",
+                                 "| (a) A footnote line. |  |  |"]
 
 
 def test_fetch_fixtures_debt_note_pattern():
@@ -364,3 +427,44 @@ def test_collect_without_mdna_and_with_missing_primary():
     records, warnings = notes.collect(client, filing, [], ticker="OKE", fy=2026, q=3)
     assert records == []
     assert warnings == ["FY2026 Q3 10-Q: MD&A not found in primary document"]
+
+
+MALFORMED = [
+    "",
+    "<DOCUMENT><TEXT><html><table class='report'><tr><td class='text'><table><tr>"
+    "<td colspan='x'>$</td><td colspan='-3'>(5</td><td>)</td>",            # truncated, bad spans
+    "<table class=report><tr><th class=tl></th></tr><tr><td class=text><p>Unclosed <b>bold"
+    "<table><tr></tr><tr><td></td></tr></table>",
+    "\x00\x01 not html at all <<<>>> </td></tr></table>",
+]
+
+
+@pytest.mark.parametrize("page", MALFORMED)
+def test_parse_note_page_malformed_html_does_not_raise(page):
+    rec = notes.parse_note_page(page, ticker="OKE", filing=_filing(), fy=2026, q=3, note_no=1,
+                                title="DEBT", r_file_url="u")
+    assert rec.title == "Debt" and rec.chars == len(rec.text)
+
+
+def test_collect_turns_a_parse_failure_into_a_warning(monkeypatch):
+    filing = _filing()
+    reports = [ReportEntry("DEBT", "DEBT", "Notes", "R1.htm"),
+               ReportEntry("EQUITY", "EQUITY", "Notes", "R2.htm"),
+               ReportEntry("SEGMENTS", "SEGMENTS", "Notes", "R3.htm")]
+    pages = {filing.folder_url + "R1.htm": _read("OKE_10Q/NOTE_DEBT.htm"),
+             filing.folder_url + "R2.htm": "<html><table class='report'><tr><td class='text'>"
+                                           "<div>BOOM</div>",                 # malformed
+             filing.folder_url + "R3.htm": MALFORMED[1]}
+    real = notes.parse_note_page
+
+    def flaky(html, **kw):
+        if "BOOM" in html:
+            raise ValueError("cannot parse this page")
+        return real(html, **kw)
+
+    monkeypatch.setattr(notes, "parse_note_page", flaky)
+    records, warnings = notes.collect(FakeClient(pages), filing, reports, ticker="OKE",
+                                      fy=2026, q=3, include_mdna=False)
+    assert [(r.note_no, r.title) for r in records] == [(1, "Debt"), (3, "Segments")]
+    assert warnings == ["FY2026 Q3 10-Q: note 2 'EQUITY' not parsed "
+                        "(ValueError: cannot parse this page)"]
