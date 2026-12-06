@@ -107,6 +107,49 @@ def test_parse_note_page_title_from_page_when_not_given():
     assert rec.title == "Acquisitions"
 
 
+@pytest.mark.parametrize("ticker_dir,short_name,title", [
+    ("OKE_10Q", "DEBT", "Debt"),
+    ("EPD_10Q", "Debt Obligations", "Debt Obligations"),
+])
+def test_parse_debt_note_fixture(ticker_dir, short_name, title):
+    entries = _notes_entries(ticker_dir)
+    entry = next(e for e in entries if re.search(r"debt|borrowings|credit", e.short_name, re.I))
+    assert entry.short_name == short_name
+    filing = _filing()
+    rec = notes.parse_note_page(_read(f"{ticker_dir}/NOTE_DEBT.htm"), ticker=ticker_dir[:3],
+                                filing=filing, fy=2026, q=3,
+                                note_no=entries.index(entry) + 1, title=entry.short_name,
+                                r_file_url=filing.folder_url + entry.html_file)
+    assert rec.title == title and "Debt" in rec.title
+    assert re.search(r"revolv|senior notes|credit", rec.text, re.I)
+    rows = [ln for ln in rec.text.splitlines() if ln.startswith("| ") and ln.endswith(" |")]
+    assert any(re.search(r"\| \$?[\d,]+ \|$", ln) for ln in rows)   # a row ending in a value
+    assert "<" not in rec.text and "\xa0" not in rec.text and "\n\n\n" not in rec.text
+
+
+def test_parse_debt_note_rows():
+    oke = notes.parse_note_page(_read("OKE_10Q/NOTE_DEBT.htm"), ticker="OKE", filing=_filing(),
+                                fy=2026, q=3, note_no=5, title="DEBT", r_file_url="u")
+    assert "| $500 at 4.0% due July 2027 | $500 |" in oke.text.splitlines()
+    assert "| Current maturities of long-term debt | $1,500 |" in oke.text.splitlines()
+    epd = notes.parse_note_page(_read("EPD_10Q/NOTE_DEBT.htm"), ticker="EPD", filing=_filing(),
+                                fy=2026, q=3, note_no=7, title="Debt Obligations",
+                                r_file_url="u")
+    assert "| Senior Notes HHH, 4.60% fixed-rate, due January 2027 | 1,000 | 1,000 |" in \
+        epd.text.splitlines()
+
+
+def test_fetch_fixtures_debt_note_pattern():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "fetch_fixtures", Path(__file__).parent.parent / "scripts" / "fetch_fixtures.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for ticker_dir, want in (("OKE_10Q", "R15.htm"), ("EPD_10Q", "R14.htm")):
+        first = next(e for e in _notes_entries(ticker_dir) if mod.DEBT_NOTE.search(e.short_name))
+        assert first.html_file == want
+
+
 def test_display_title():
     assert notes.display_title("DEBT") == "Debt"
     assert notes.display_title("EARNINGS PER SHARE") == "Earnings per Share"
@@ -210,8 +253,12 @@ def test_extract_mdna_oke_10q():
     assert m and m.start() < 200
     assert "Liquidity" in mdna or "LIQUIDITY" in mdna
     assert not re.search(r"(?im)^\s*item\s+3\.", mdna)            # stops at Item 3
-    # OKE's Part II Item 1A says only "no material changes" (< 2,000 chars): key absent.
-    assert "Risk factors" not in sections
+    # OKE's Part II Item 1A is a short "no material changes" statement (< 2,000 chars,
+    # >= the 200-char floor for risk factors): kept, not the TOC entry.
+    risk = sections["Risk factors"]
+    assert re.match(r"ITEM 1A\.\s*\nRISK FACTORS\n", risk)
+    assert 200 <= len(risk) < 2000 and "no material changes" in risk
+    assert not re.search(r"(?im)^\s*item\s+2\.", risk)
 
 
 def test_extract_mdna_epd_10q_picks_mdna_not_part_ii_item_2():
@@ -221,6 +268,8 @@ def test_extract_mdna_epd_10q_picks_mdna_not_part_ii_item_2():
     assert re.match(r"ITEM 2\. MANAGEMENT", mdna)
     assert len(mdna) > 50_000
     assert "UNREGISTERED SALES" not in mdna
+    risk = sections["Risk factors"]
+    assert re.match(r"ITEM 1A\. RISK FACTORS", risk) and "UNREGISTERED" not in risk
     # Sanity: the Part II Item 2 exists and is itself longer than 2,000 chars (the trap).
     assert re.search(r"(?m)^ITEM 2\. UNREGISTERED SALES", text)
 
@@ -279,19 +328,26 @@ def test_collect_oke_notes_mdna_and_warnings():
     entries = note_reports(reports)
     pages = {filing.folder_url + e.html_file: _read(f"OKE_10Q/NOTE_{i:02d}.htm")
              for i, e in enumerate(entries[:3], 1)}
+    debt = next(e for e in entries if e.short_name == "DEBT")
+    pages[filing.folder_url + debt.html_file] = _read("OKE_10Q/NOTE_DEBT.htm")
     primary_html = ("<html><body>" + "".join(f"<div>{escape(ln)}</div>" for ln in
                     _read("OKE_10Q/PRIMARY.txt").splitlines()) + "</body></html>")
     pages[filing.folder_url + filing.primary_doc] = primary_html
     client, msgs = FakeClient(pages), []
     records, warnings = notes.collect(client, filing, reports, ticker="OKE", fy=2026, q=3,
                                       progress=msgs.append)
-    assert [r.note_no for r in records] == [1, 2, 3, 0]
+    assert [r.note_no for r in records] == [1, 2, 3, 5, 0, 0]   # DEBT is the 5th note
     assert [r.title for r in records] == ["Summary of Significant Accounting Policies",
-                                         "Acquisitions", "Fair Value Measurements", "MD&A"]
-    mdna = records[-1]
+                                         "Acquisitions", "Fair Value Measurements", "Debt",
+                                         "MD&A", "Risk factors"]
+    assert re.search(r"revolv|senior notes|credit", records[3].text, re.I)
+    mdna, risk = records[-2], records[-1]
     assert mdna.r_file_url == filing.folder_url + filing.primary_doc and mdna.chars > 2000
-    # Nine notes 404 here: one warning each, the build goes on.
-    assert len([w for w in warnings if "not fetched" in w]) == 9
+    assert risk.r_file_url == mdna.r_file_url and 200 <= risk.chars < 2000
+    # Eight notes 404 here: one warning each, the build goes on.
+    assert len([w for w in warnings if "not fetched" in w]) == 8
+    assert "note 4 'RISK-MANAGEMENT AND HEDGING ACTIVITIES USING DERIVATIVES' not fetched" in \
+        " ".join(warnings)
     assert all(w.startswith("FY2026 Q3 10-Q: ") for w in warnings)
     assert not any("MD&A" in w for w in warnings)
     assert msgs

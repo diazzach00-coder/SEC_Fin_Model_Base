@@ -223,7 +223,9 @@ def chunk(text: str, limit: int = 32000) -> list[str]:
 
 
 # ---- MD&A and risk factors ------------------------------------------------------------------
-_MIN_SECTION = 2000
+# Minimum section length (heading to next heading): 2,000 chars for MD&A; 200 for risk
+# factors, so a 10-Q's short "no material changes" Item 1A is kept (TOC entries are ~25).
+_MIN_SECTION = {"MD&A": 2000, "Risk factors": 200}
 _ITEM_HEADING = re.compile(r"(?im)^[ \t]*item[ \t]+(1a|2|7)\b[.:]?[ \t]*(.*)$")
 _NEXT_HEADING = re.compile(r"(?im)^[ \t]*(?:item[ \t]+\d|part[ \t]+(?:i|ii|iii|iv)\b)")
 _LOOKS_HTML = re.compile(r"(?i)<html|<document>")
@@ -242,7 +244,8 @@ def extract_mdna(primary: str | bytes, form: str) -> dict[str, str]:
     Headings are ``Item 2|7|1A`` lines whose title (same line, or the next non-blank line)
     starts with "management" (MD&A: Item 7 on a 10-K, Item 2 on a 10-Q) or "risk factors"
     (Item 1A). Of several such headings (table of contents + body) the LAST one followed by
-    >= 2,000 characters before the next Item / Part heading wins; the section runs from its
+    >= 2,000 characters (MD&A) / 200 characters (risk factors) before the next Item / Part
+    heading wins; the section runs from its
     heading to that next heading. A section not found is simply absent; never raises."""
     if isinstance(primary, bytes) or _LOOKS_HTML.search(primary):
         primary = html_to_text(primary)
@@ -262,7 +265,7 @@ def extract_mdna(primary: str | bytes, form: str) -> dict[str, str]:
             continue
         nxt = _NEXT_HEADING.search(text, m.end())
         end = nxt.start() if nxt else len(text)
-        if end - m.start() >= _MIN_SECTION:
+        if end - m.start() >= _MIN_SECTION[key]:
             found[key] = text[m.start():end].strip()     # later occurrences overwrite
     return {k: found[k] for k in ("MD&A", "Risk factors") if k in found}
 

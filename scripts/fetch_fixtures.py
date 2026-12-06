@@ -7,7 +7,8 @@ tests/fixtures/<TICKER>/ as FilingSummary.xml, IS.htm, BS.htm, CF.htm.
 
 With --quarterly, the newest plain 10-Q instead, saved to tests/fixtures/<TICKER>_10Q/:
 FilingSummary.xml, IS.htm, BS.htm, CF.htm, the first three "Notes" R-pages as
-NOTE_01.htm..NOTE_03.htm, and the primary document's full plain text (inline-XBRL header
+NOTE_01.htm..NOTE_03.htm, the first note whose ShortName matches debt|borrowings|credit as
+NOTE_DEBT.htm, and the primary document's full plain text (inline-XBRL header
 stripped, whitespace collapsed, capped at 800 KB) as PRIMARY.txt.
 """
 import argparse
@@ -27,6 +28,7 @@ from sec_model.notes import html_to_text  # noqa: E402
 FIXTURES = ROOT / "tests" / "fixtures"
 PRIMARY_TEXT_BYTES = 800 * 1024
 N_NOTES = 3
+DEBT_NOTE = re.compile(r"debt|borrowings|credit", re.I)
 
 
 def table_title(page: str) -> str:
@@ -88,11 +90,19 @@ def fetch_quarterly(client, ticker: str) -> None:
           f"acc {filing.accession}")
     out = FIXTURES / f"{ticker.upper()}_10Q"
     xml = save_statements(client, filing, out)
-    notes = note_reports(parse_filing_summary(xml))[:N_NOTES]
+    all_notes = note_reports(parse_filing_summary(xml))
+    notes = all_notes[:N_NOTES]
     for i, rep in enumerate(notes, 1):
         page = client.get_text(filing.folder_url + rep.html_file)
         (out / f"NOTE_{i:02d}.htm").write_text(page, encoding="utf-8")
         print(f"   NOTE_{i:02d}: {rep.html_file} [{rep.short_name}]")
+    debt = next((r for r in all_notes if DEBT_NOTE.search(r.short_name)), None)
+    if debt is None:
+        print("   NOTE_DEBT: no note ShortName matches debt|borrowings|credit")
+    else:
+        page = client.get_text(filing.folder_url + debt.html_file)
+        (out / "NOTE_DEBT.htm").write_text(page, encoding="utf-8")
+        print(f"   NOTE_DEBT: {debt.html_file} [{debt.short_name}]")
     primary = primary_text(client.get_bytes(filing.folder_url + filing.primary_doc))
     (out / "PRIMARY.txt").write_text(primary, encoding="utf-8", newline="\n")
     print(f"   PRIMARY: {filing.primary_doc} -> PRIMARY.txt "
