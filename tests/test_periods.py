@@ -66,3 +66,34 @@ def test_no_q4_without_q3_and_no_ltm_without_prior_year():
     ps = quarterly_periods([q("a", date(2025, 3, 31)), q("b", date(2025, 6, 30))],
                            annual, 12, 31, q_years=3)
     assert [p.label for p in ps] == ["FY2025 Q1", "FY2025 3M", "FY2025 Q2", "FY2025 6M"]
+
+
+def _ann(*years):
+    return annual_periods([f"FY{y}" for y in years], {f"FY{y}": date(y, 12, 31) for y in years})
+
+
+def test_ltm_only_when_latest_quarter_after_latest_annual():
+    base = [q("a", date(2024, 3, 31)), q("b", date(2024, 6, 30)), q("c", date(2024, 9, 30)),
+            q("d", date(2025, 3, 31)), q("e", date(2025, 6, 30)), q("f", date(2025, 9, 30))]
+    ps = quarterly_periods(base, _ann(2024, 2025), 12, 31, q_years=3)
+    assert not any(p.kind == "ltm" for p in ps)
+    ps = quarterly_periods(base + [q("g", date(2026, 3, 31))], _ann(2024, 2025), 12, 31, q_years=3)
+    assert ps[-1].label == "LTM FY2026 Q1"
+    assert ps[-1].recipe == ("ltm", "FY2025", "FY2026 3M", "FY2025 3M")
+
+
+def test_no_q4_when_annual_missing():
+    tenq = [q("a", date(2026, 3, 31)), q("b", date(2026, 6, 30)), q("c", date(2026, 9, 30))]
+    ps = quarterly_periods(tenq, _ann(2025), 12, 31, q_years=3)
+    assert not any(p.kind == "derived_q" for p in ps)
+
+
+def test_10q_amendment_replaces_slot():
+    tenq = [q("a", date(2025, 3, 31)), q("a2", date(2025, 4, 1), "10-Q/A")]
+    ps = quarterly_periods(tenq, _ann(2024), 12, 31, q_years=3)
+    assert [(p.label, p.end) for p in ps if p.kind == "quarter"] == [("FY2025 Q1", date(2025, 4, 1))]
+
+
+def test_select_periods_drops_duplicate_label():
+    ann = _ann(2025)
+    assert [p.label for p in select_periods(ann, ann + ann)] == ["FY2025"]

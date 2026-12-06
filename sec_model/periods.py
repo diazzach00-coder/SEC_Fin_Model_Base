@@ -25,7 +25,9 @@ def annual_periods(fy_labels: list, fy_ends: dict) -> list[Period]:
 def quarterly_periods(tenq: list[Filing], annual: list[Period], fye_month: int,
                       fye_day: int, q_years: int) -> list[Period]:
     """Quarter / ytd / Q4* / LTM periods for the last q_years fiscal years (those with
-    fy > latest annual fy - q_years), in sheet order (see module docs in the plan)."""
+    fy > latest annual fy - q_years). Order per fiscal year: Q1, 3M, Q2, 6M, Q3, 9M, Q4*
+    (only with an annual period and a Q3 ytd); the LTM comes last, and only when the latest
+    quarter ends after the latest annual period (otherwise the FY column is the LTM)."""
     if q_years <= 0 or not annual:
         return []
     annual_by_fy = {p.fy: p for p in annual}
@@ -51,7 +53,8 @@ def quarterly_periods(tenq: list[Filing], annual: list[Period], fye_month: int,
                               recipe=("minus", f"FY{fy}", f"FY{fy} 9M")))
     if ends:
         fy, qn = max(ends)
-        if (fy - 1) in annual_by_fy and (fy - 1, qn) in ends:
+        if ((fy - 1) in annual_by_fy and (fy - 1, qn) in ends
+                and ends[(fy, qn)] > max(p.end for p in annual)):
             out.append(Period(ends[(fy, qn)], 12, f"LTM FY{fy} Q{qn}", "ltm", fy, qn,
                               recipe=("ltm", f"FY{fy - 1}", f"FY{fy} {3 * qn}M",
                                       f"FY{fy - 1} {3 * qn}M")))
