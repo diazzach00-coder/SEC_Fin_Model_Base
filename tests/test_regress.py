@@ -110,3 +110,28 @@ def test_main_quarters_flag_defaults_to_zero(monkeypatch, tmp_path):
     assert seen["quarters"] == 0
     regress.main(["OKE", "--ua", "a b@c.d", "--out", str(tmp_path), "--quarters", "3"])
     assert seen["quarters"] == 3
+
+
+def test_debt_note_regex_includes_subsequent_events_per_spec():
+    assert all(regress.DEBT_NOTE_RE.search(t) for t in ("Debt", "Credit Facilities",
+                                                        "Liquidity", "Subsequent Events"))
+    assert not regress.DEBT_NOTE_RE.search("Segments")
+
+
+def test_deleveraging_join_uses_a_total_debt_line_alone_when_present(okeq):
+    from datetime import date
+    base = next(f for f in okeq.facts_rows if f["statement"] == "BS"
+                and regress.DEBT_LINE_RE.search(f["label"]))
+
+    def row(end, fy, q, key, label, value):
+        return dict(base, period_end=date.fromisoformat(end), period_label=f"FY{fy}", fiscal_year=fy,
+                    fiscal_quarter=q, line_key=key, label=label, value=value, source="reported")
+    facts = [row("2024-12-31", 2024, None, "ltd", "Long-term debt", 300.0),
+             row("2024-12-31", 2024, None, "cur", "Current maturities of long-term debt", 50.0),
+             row("2024-12-31", 2024, None, "tot", "Total debt", 350.0),
+             row("2025-12-31", 2025, None, "ltd", "Long-term debt", 200.0),
+             row("2025-12-31", 2025, None, "cur", "Current maturities of long-term debt", 40.0),
+             row("2025-12-31", 2025, None, "tot", "Total debt", 240.0)]
+    hit = regress.deleveraging_join(facts, okeq.notes)
+    assert hit.totals == {"2024-12-31": 350.0, "2025-12-31": 240.0}     # not 700 / 480
+    assert hit.change == pytest.approx(-110.0)

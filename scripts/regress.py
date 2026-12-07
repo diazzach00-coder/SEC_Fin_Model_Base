@@ -77,7 +77,8 @@ BANKS = {"JPM"}
 # --quarters assertions
 MIN_NOTES = {"10-K": 5, "10-Q": 3}
 DEBT_LINE_RE = re.compile(r"debt|borrowing|commercial paper|notes payable", re.I)
-DEBT_NOTE_RE = re.compile(r"debt|credit|liquidity", re.I)
+DEBT_NOTE_RE = re.compile(r"debt|credit|liquidity|subsequent", re.I)
+TOTAL_DEBT_RE = re.compile(r"total (debt|borrowings)", re.I)
 XL_ERRORS = {-2146826288: "#NULL!", -2146826281: "#DIV/0!", -2146826273: "#VALUE!",
              -2146826265: "#REF!", -2146826259: "#NAME?", -2146826252: "#NUM!",
              -2146826246: "#N/A"}
@@ -207,9 +208,14 @@ class DebtDrop:
 def deleveraging_join(facts_rows: list, notes: list) -> DebtDrop | None:
     """The Claude-in-Excel style join: total debt per balance-sheet period end (one value
     per line and period end, reported before derived; lines whose label matches
-    ``DEBT_LINE_RE``), the largest decrease between consecutive period ends, and the Notes
-    rows of that fiscal year and quarter whose title matches ``DEBT_NOTE_RE`` and whose text
-    is non-empty. None without two period ends, debt lines or a decrease."""
+    ``DEBT_LINE_RE``; when a line matches ``TOTAL_DEBT_RE`` it stands alone instead of the
+    component sum, so nothing is double counted), the largest DECREASE between consecutive
+    period ends -- the user's "deleveraging" question, which intentionally narrows Review
+    Focus 5's "largest change" to decreases (for OKE: FY2026 Q3, -4,502; the largest
+    absolute change would be the FY2023 Q3 Magellan acquisition, +9,208, the wrong
+    question) -- and the Notes rows of that fiscal year and quarter whose title matches
+    ``DEBT_NOTE_RE`` and whose text is non-empty. None without two period ends, debt lines
+    or a decrease."""
     per_end: dict[str, dict[str, float]] = {}
     source: dict[str, dict[str, str]] = {}
     meta: dict[str, tuple] = {}
@@ -229,7 +235,13 @@ def deleveraging_join(facts_rows: list, notes: list) -> DebtDrop | None:
     ends = sorted(per_end)
     if len(ends) < 2:
         return None
-    totals = {e: sum(per_end[e].values()) for e in ends}
+    labels = {f["line_key"]: f.get("label") or "" for f in facts_rows if f.get("line_key")}
+
+    def total(end: str) -> float:
+        lines = per_end[end]
+        totals_only = [v for k, v in lines.items() if TOTAL_DEBT_RE.search(labels.get(k, ""))]
+        return sum(totals_only) if totals_only else sum(lines.values())
+    totals = {e: total(e) for e in ends}
     change, end = min((totals[b] - totals[a], b) for a, b in zip(ends, ends[1:]))
     if change >= 0:
         return None
