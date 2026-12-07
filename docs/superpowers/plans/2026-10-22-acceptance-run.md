@@ -437,9 +437,45 @@ Rerun after the two `notes` fixes (`--quarters 3 ENB TRGP`, warm cache): ENB 221
 
 OKE regenerated on the warm cache (`--quarters 3 --excel --out out/stage_a OKE`): 125.0 s warm (103.5 s on an earlier rerun), 234/0/0/93, 12 10-Qs / 28 periods, 370 NoteRecords, zero Excel error cells, join -4,502 to FY2026 Q3 -> `Debt`. openpyxl on `out/stage_a/OKE.xlsx`, Mapping sheet: the IncomeTax row reads `-INDEX(` in all 38 period columns (FY2016-FY2025 and the 28 quarterly columns), InterestExpense `-INDEX(` in all 38, NIToNCI and Revenue `INDEX(` in all 38: no mixed row.
 
+### 7.4 Final whole-branch review fixes (2026-12-07)
+
+- **AI Guide follows the join ruling.** Example 1 now asks for the quarter with the largest
+  total-debt *decrease* (deleveraging), says to take the maximum for increases, to use a
+  `total debt` / `total borrowings` line alone when the balance sheet has one and otherwise to
+  sum the debt / borrowing / commercial paper / notes payable lines excluding debt issuance
+  costs, to keep one row per line_key and period_end preferring `reported`, and to report the
+  span between the two balance-sheet dates. "Largest absolute change" is gone.
+- **Facts labels disambiguated.** A dimension-member row (line_key `...|oke_CommoditySalesMember`)
+  carries the member in its label (`Total revenues (Note Q) [CommoditySales]`); the 18 columns
+  are unchanged. The guide says rows can share a label, that `|...Member` marks a breakdown,
+  never to sum rows that share a label, to select by line_key / xbrl_tag, and that totals are
+  the rows without a member. OKE had 197 (statement, label, period) groups with more than one
+  line_key, EPD 225, AAPL 165; the member rows are the bulk of them (current / non-current
+  lines sharing a label remain, distinguished by line_key).
+- **Golden snapshot on the pipeline's call shape.** The golden test is parametrised over the
+  plain call (no `periods`) and the pipeline's annual-only call (`periods` = the annual
+  periods, `notes=[]`, `model_values`); both reproduce the golden sheets. `oke_build.annual_only`
+  now injects one companyfacts fact (`IncomeTaxExpenseBenefit` FY2024 +998 / FY2025 +1,028,
+  `oke_build.golden_facts`), which flips IncomeTax in both years; the Mapping row reads
+  `-INDEX(` in both fiscal-year columns. That changed exactly two cells of the digest (Mapping
+  D14 and E14, the IncomeTax FY2024 / FY2025 formulas gained the `-`), so the golden was
+  regenerated from a `git worktree` of 28d5f29 with the same fact injected (same command as
+  the file's docstring); every other cell, width, hidden column and freeze pane is unchanged.
+- **Minors.** Cover / AI Guide quarterly window adds "LTM: none — FY<latest> is the latest
+  twelve months" when the latest filing is a 10-K; `companions.period_dict` carries
+  `fallback_recipe`; a quarter is reported "skipped" only when no column at all survives
+  (its 9M / Q3 periods covered by a later filing's comparatives are not a skip); a located 10-Q
+  statement page without a report table (`parse_rfile` ValueError) is a warning and skips that
+  filing; annual As-Reported cells are filled from annual forms only, so a 10-Q's prior-FYE
+  comparative (752.867 against the 10-K's 753.0) never supplies an annual cell; the AI Guide
+  units paragraph says "per unit" / "MM units" for a partnership; `write_md` always titles the
+  file with the ticker; README/regress/acceptance wording as listed in the review.
+
 ### Known limitations (documented, not fixed)
 
-- **CVX and JPM 10-Ks: "MD&A not found".** Their Item 7 holds only a pointer ("The index
+- **CVX 10-Ks and JPM (all 22 filings, 10-Ks and 10-Qs): "MD&A not found".** CVX's 10-Qs
+  are found; JPM's 10-Qs point to the MD&A the same way as its 10-Ks. Their Item 7 (10-Q:
+  Item 2) holds only a pointer ("The index
   to Management's Discussion and Analysis ... is on page 25"; JPM: "appears on pages
   48-163") and the MD&A body follows later under the bare title, interleaved with page
   headers repeating it, with no Item heading of its own. The spec's ruling (section 7 and
@@ -455,6 +491,7 @@ OKE regenerated on the warm cache (`--quarters 3 --excel --out out/stage_a OKE`)
   10-Q, 664-note filer during an SEC slow spell, not of the parser (a warm rebuild is under
   a minute). The notes count per filing is still >= 5 / >= 3 everywhere.
 - **A quarter with no readable 10-Q** keeps its periods only when a later filing's
-  comparatives cover them; otherwise the quarter is dropped with a progress line.
+  comparatives cover them; otherwise the quarter is recorded as a warning
+  (`BuildResult.warnings`, the app's note-warnings expander, a regress NOTE line).
 - **The model stays annual** (Stage A); quarterly data lives on the As-Reported, Facts and
   Notes sheets and in the companions.

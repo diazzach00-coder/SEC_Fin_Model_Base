@@ -55,7 +55,7 @@ are cached in `.cache/`, so running the same ticker again is fast.
 | **Filings** | One row per filing used: form, accession, filing date, period end, fiscal year and quarter, statements found, notes count, whether the MD&A was found |
 | **Mapping** | One row per model concept, with the as-reported line it was taken from in each period, and an editable key to repoint it |
 | **Income Statement, Balance Sheet, Cash Flow (As Reported)** | Every line of the filing in its original order and indentation, with the SEC's numbers: the fiscal years, then the quarterly columns |
-| **Sources** | Form, accession number, filing date and link to the SEC report page (R-file) for each statement and period |
+| **Sources** | Form, accession number, filing date and link to the SEC report page (R-file) for each statement and fiscal year (annual columns; the quarterly provenance is in Facts and Filings) |
 
 Colour legend, used on every sheet:
 
@@ -72,9 +72,9 @@ calculates formulas) to see numbers: previewers and readers that do not calculat
 
 ## Quarterly history, notes and the AI sheets
 
-**Quarterly window.** "Quarterly history (fiscal years)" pulls the 10-Qs of the last N fiscal
-years (default 3) and adds their columns to the three As-Reported sheets after the annual
-ones, in this order for each fiscal year: `FY2026 Q1`, `FY2026 3M`, `FY2026 Q2`, `FY2026 6M`,
+**Quarterly window.** "Quarterly history (fiscal years)" pulls the 10-Qs of the last N
+completed fiscal years plus the year in progress (default 3) and adds their columns to the
+three As-Reported sheets after the annual ones, in this order for each fiscal year: `FY2026 Q1`, `FY2026 3M`, `FY2026 Q2`, `FY2026 6M`,
 `FY2026 Q3`, `FY2026 9M`, `FY2026 Q4*`. The `3M`/`6M`/`9M` columns are the year-to-date
 figures exactly as filed (a 10-Q cash flow statement is cumulative). The `Q` columns are
 discrete quarters: the filed three-month column where the filing has one (income statement),
@@ -107,7 +107,10 @@ understanding the model's layout:
   `fiscal_year`, `fiscal_quarter`, `value`, `unit`, `source` (`reported`, `derived` or
   `forecast`), the XBRL tag, the filing's accession and the link to the SEC page. The Model
   lines (history and forecast) are included as `statement = Model`. Values are numbers
-  written at build time; the Model sheet is the live one.
+  written at build time; the Model sheet is the live one. Rows can share a label: a
+  `line_key` ending in `|...Member` is a segment or dimension breakdown and its label carries
+  the member in brackets (`Total revenues [CommoditySales]`); never sum rows that share a
+  label, select by `line_key` or `xbrl_tag`.
 - `Notes` — one row per note (or part): `fiscal_year`, `fiscal_quarter` (blank for a 10-K),
   `note_no` (0 for the MD&A and risk factors), `title`, `text`, `accession`, `r_file_url`.
 - `Filings` — one row per filing used.

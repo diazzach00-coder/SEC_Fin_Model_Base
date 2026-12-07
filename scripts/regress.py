@@ -33,8 +33,8 @@ IS, BS and CF values; a derived Q4* for every fiscal year with a 10-K and a 9M 1
 period when the latest quarter ends after the latest fiscal year (IS values present); at
 least 5 notes per 10-K and 3 per 10-Q; Facts and Notes sheets with rows; and, for OKE, the
 "deleveraging" join: the quarter with the largest total-debt decrease on the balance sheet
-(``deleveraging_join``) has at least one Notes row whose title matches debt|credit|liquidity.
-Other tickers report the join as a NOTE.
+(``deleveraging_join``) has at least one Notes row whose title matches
+debt|credit|liquidity|subsequent. Other tickers report the join as a NOTE.
 """
 import argparse
 import logging
