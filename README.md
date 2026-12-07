@@ -21,9 +21,11 @@ edited by an analyst, not trusted as it comes.
 4. In the sidebar type a **ticker** (for example `AAPL`) and your **name and email**
    (for example `Jane Doe jane@example.com`). The SEC requires requests to identify the person
    making them, so use your real details.
-5. Click **Build model**, wait for the progress log to finish (a first run with three years of
-   quarterly history and notes takes two to four minutes; annual only, under a minute), then
-   click **Download model bundle (.zip)**. The zip is named `{TICKER}_3Stmt_{YYYY-MM-DD}.zip`
+5. Click **Build model** and wait for the progress log to finish. A first (cold) run with
+   three years of quarterly history and notes fetches some 600 pages per ticker under the
+   SEC's request throttle and took 9 to 20 minutes per ticker in our runs (longer when the SEC
+   returns 502/504 errors, which are retried); a rerun from the disk cache takes about 2 to 3
+   minutes; annual only, under a minute warm. Then click **Download model bundle (.zip)**. The zip is named `{TICKER}_3Stmt_{YYYY-MM-DD}.zip`
    and holds `{TICKER}_model.xlsx`, `{TICKER}_data.json` and `{TICKER}_notes.md` (see
    "Quarterly history, notes and the AI sheets"). With "Write companion JSON/MD" off the
    button downloads the `.xlsx` alone.
@@ -116,7 +118,12 @@ Claude in Excel with the workbook open: *"I noticed a major deleveraging spike �
 anything in the notes for those quarters about it?"* The assistant filters `Facts` to the
 balance sheet's debt lines, finds the quarter with the largest decrease by `period_end`, takes
 that row's `fiscal_year` and `fiscal_quarter`, and reads the `Notes` rows for the same quarter
-whose title matches debt, credit or liquidity (plus the MD&A row, `note_no` 0).
+whose title matches debt, credit, liquidity or subsequent events (plus the MD&A row,
+`note_no` 0). This is the "deleveraging" join the regression script asserts for OKE: it keeps
+the largest total-debt *decrease*, not the largest absolute change (for OKE the absolute
+change would be the 2023 Magellan acquisition, which is the wrong question), and when the
+balance sheet has a "Total debt" / "Total borrowings" line it uses that line alone instead of
+summing the components.
 
 **Companions.** With "Write companion JSON/MD" on, the download is a zip:
 `{TICKER}_model.xlsx` (the workbook), `{TICKER}_data.json` (`ticker`, `built_at`, `periods`,
@@ -205,6 +212,7 @@ larger of 1 (in millions) or 0.5% of the larger figure, to allow for rounding.
 - **The model is annual.** Quarterly history appears on the As-Reported, Facts and Notes
   sheets; the Model, Drivers, WACC and DCF sheets use the fiscal years only. Quarterly history
   covers 10-Qs; no 8-Ks or proxy statements are read.
+- **The "deleveraging" join is about decreases.** Controller ruling (2026-12-07): The regress join is the "deleveraging" test from the user's own question, so it keeps the largest total-debt DECREASE (not absolute change) — for OKE that is FY2026 Q3 (−4,502), whereas absolute change would pick the FY2023 Q3 Magellan acquisition (+9,208), which is the wrong question. Name the function/assertion `deleveraging_join` and say in §7 that it intentionally narrows Review Focus 5 to decreases. Restore `subsequent` to `DEBT_NOTE_RE` per spec (`debt|credit|liquidity|subsequent`). Also guard double counting: if a line whose label matches `total debt|total borrowings` exists, use it alone instead of summing components.
 - **Foreign filers (Forms 40-F and 20-F) are not supported.** They have no US-GAAP XBRL
   statements; the app says so and stops.
 - **Non-US-dollar reporters are shown unconverted.** The currency is read from the filing and

@@ -270,8 +270,10 @@ section 1.
 ## 7. 2026-12-06 Stage A: quarterly history, notes, AI sheets (branch `quarterly-notes`)
 
 Branch `quarterly-notes` at 16b8163 and after (Task 6 of the Stage A plan). `pytest tests -W
-error -m "not network"`: 474 passed. The `.cache/` had expired (7-day TTL), so every build
-below re-fetched its pages; the seconds are cold-fetch times.
+error -m "not network"`: 488 passed (after the 2026-12-07 fix round, section 7.3). The
+`.cache/` had expired (7-day TTL), so every build below re-fetched its pages; the seconds are
+cold-fetch times. Warm (cached) rebuilds measured on 2026-12-07: OKE 103.5 s with
+`--quarters 3 --excel`, ENB 156 s, TRGP 194 s (`--quarters 3`), KNTK 14 s annual only.
 
 ### 7.1 Annual-only (`--quarters 0`) must match section 6
 
@@ -355,14 +357,19 @@ failures" below). `value` = DCF perpetuity / exit from Excel, no price.
 | TRP | 40-F message, as expected | - | - | - | - | 0.1 | - | - |
 | XOM | KNOWN (section 4) | - | - | - | - | 0.0 | - | - |
 
-28 quarterly periods for a December filer = 3 years x (Q1, 3M, Q2, 6M, Q3, 9M, Q4*) + the
-FY2025 Q4* needs... precisely: FY2023 and FY2024 give 7 each (Q4* included), FY2025 gives 7,
-FY2026 gives Q1, 3M, Q2, 6M, Q3, 9M (no 10-K yet) = 6, plus `LTM FY2026 Q3` = 28, from 12
-10-Qs (FY2023 Q1 to FY2026 Q3; FY2023 is covered because the window is `fy > 2025 - 3`).
-AAPL (September year end, latest filing the FY2026 10-K): 9 10-Qs (FY2024 Q1 to FY2026 Q3),
-21 periods, no LTM.
+28 quarterly periods for a December filer: FY2023, FY2024 and FY2025 each give Q1, 3M, Q2,
+6M, Q3, 9M and Q4* (7 x 3 = 21); FY2026 gives Q1, 3M, Q2, 6M, Q3 and 9M (no 10-K yet, so no
+Q4*) = 6; plus `LTM FY2026 Q3` = 28. They come from 12 10-Qs (FY2023 Q1 to FY2026 Q3; FY2023
+is in the window because `fy > 2025 - 3`). AAPL (September year end, latest filing the FY2026
+10-K): 9 10-Qs (FY2024 Q1 to FY2026 Q3), 21 periods, no LTM.
 
-**Deleveraging join (Review Focus 5).** Asserted for OKE, reported for the others:
+**Deleveraging join (Review Focus 5, narrowed).** Controller ruling (2026-12-07), verbatim:
+"The regress join is the "deleveraging" test from the user's own question, so it keeps the largest total-debt DECREASE (not absolute change) — for OKE that is FY2026 Q3 (−4,502), whereas absolute change would pick the FY2023 Q3 Magellan acquisition (+9,208), which is the wrong question. Name the function/assertion `deleveraging_join` and say in §7 that it intentionally narrows Review Focus 5 to decreases. Restore `subsequent` to `DEBT_NOTE_RE` per spec (`debt|credit|liquidity|subsequent`). Also guard double counting: if a line whose label matches `total debt|total borrowings` exists, use it alone instead of summing components."
+So `regress.deleveraging_join` intentionally narrows Review Focus 5's "largest change" to the
+largest decrease, `DEBT_NOTE_RE` is `debt|credit|liquidity|subsequent`, and a `Total debt` /
+`Total borrowings` line, when the balance sheet has one, stands alone instead of the
+component sum (`TOTAL_DEBT_RE`). Asserted for OKE, reported for the others (the run below
+used `debt|credit|liquidity`; `subsequent` only widens the matches):
 
 | Ticker | Largest total-debt decrease | To | Matching notes (title `debt|credit|liquidity`) |
 |---|---|---|---|
@@ -415,6 +422,20 @@ asserted zero error cells on all twelve).
 Rerun after the two `notes` fixes (`--quarters 3 ENB TRGP`, warm cache): ENB 221/10/0/100,
 482 NoteRecords (was 459), **no note warning**; TRGP 233/0/0/99, 496 NoteRecords (was 479),
 **no note warning** (the five "Risk factors not found" are gone, FY2017 and FY2022 included).
+
+### 7.3 Fix round (2026-12-07, after review)
+
+| Item | Symptom | Fix | Test |
+|---|---|---|---|
+| Expense signs (real bug) | `normalize_expense_signs` keyed companyfacts by FY label, so annual IncomeTax (and EPD/KMI NIToNCI) cells were flipped (`-INDEX(...)`) while every quarterly / 9M / Q4* / LTM cell of the same tag fell to the never-negative rule (`+INDEX(...)`): OKE As-Reported FY2025 -1,028 vs FY2025 9M -754 in opposite model signs. | Each non-annual label inherits the flip decision of its fiscal year's annual label for the same tag (`mapping._reference_annual`: the latest 10-K's for the year in progress and the LTM); a different tag keeps the fallback rule. The Mapping row's sign prefix is now uniform across all period columns. | `test_quarterly_labels_follow_the_annual_sign_decision_for_the_same_tag`, `test_quarterly_label_with_another_tag_keeps_its_own_rule`, `test_mapping_sheet_sign_prefix_is_uniform_across_period_columns`; openpyxl check on `out/stage_a/OKE.xlsx` (below) |
+| Discrimination gaps | `_annual_subset` as identity and oldest-first 10-Q selection passed every test. | `assert okeq.coverage == oke.coverage`; `quarterly_slots` newest-first test; FakeClient 10-Q/A tests (the amendment wins with all three statements, the original when it lacks them). | `test_quarterly_slots_newest_filed_first_and_amendment_shares_the_slot`, `test_newest_filing_in_a_quarter_slot_wins_when_it_has_all_three_statements` |
+| Join ruling | - | `subsequent` restored; `Total debt` line stands alone. | `test_debt_note_regex_includes_subsequent_events_per_spec`, `test_deleveraging_join_uses_a_total_debt_line_alone_when_present` |
+| Dropped quarter | Only a progress line. | Also `BuildResult.warnings` ("FY2025 Q3: no 10-Q with all three statements; quarter skipped"): app expander, regress NOTE lines. | `test_quarterly_build_periods_statements_and_checks` |
+| Connection failure on a 10-Q | `locate_statements` caught `HTTPError` only, so a DNS / connection failure on one 10-Q failed the build. | Catches `requests.RequestException`; the quarter is skipped with a warning. | `test_connection_failure_on_one_10q_is_a_warning_not_a_failed_build` |
+| Deep nesting | `_document_text` recursed per element. | Iterative walk with an explicit stack. | `test_html_to_text_survives_very_deep_nesting` (1,500 levels) |
+| Marker case | `(A)` in "Series (A)" was dropped from the row key. | `_TRAILING_MARKER` without `re.I`: lower-case letters, roman numerals, digits only. | `test_uppercase_series_letter_is_not_a_footnote_marker` |
+
+OKE regenerated on the warm cache (`--quarters 3 --excel --out out/stage_a OKE`): 103.5 s warm, 234/0/0/93, 12 10-Qs / 28 periods, 370 NoteRecords, zero Excel error cells, join -4,502 to FY2026 Q3 -> `Debt`. openpyxl on `out/stage_a/OKE.xlsx`, Mapping sheet: the IncomeTax row reads `-INDEX(` in all 38 period columns (FY2016-FY2025 and the 28 quarterly columns), InterestExpense `-INDEX(` in all 38, NIToNCI and Revenue `INDEX(` in all 38: no mixed row.
 
 ### Known limitations (documented, not fixed)
 
