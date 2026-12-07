@@ -21,6 +21,8 @@ CIK = 1039684
 ACCESSION = "0001039684-26-000012"
 ACCESSION_10Q = "0001039684-26-000039"          # FY2026 Q3, period end 2026-09-30
 ACCESSION_10Q_PRIOR = "0001039684-25-000040"    # FY2025 Q3: metadata only (folder serves nothing)
+ACCESSION_10QA = "0001039684-26-000045"         # FY2026 Q3 10-Q/A (FakeClient(amendment=...))
+FOLDER_10QA = f"https://www.sec.gov/Archives/edgar/data/{CIK}/{ACCESSION_10QA.replace('-', '')}/"
 FOLDER = f"https://www.sec.gov/Archives/edgar/data/{CIK}/{ACCESSION.replace('-', '')}/"
 FOLDER_10Q = f"https://www.sec.gov/Archives/edgar/data/{CIK}/{ACCESSION_10Q.replace('-', '')}/"
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
@@ -35,7 +37,7 @@ QUARTERLY_LABELS = ["FY2025 Q3", "FY2025 9M", "FY2025 Q4*", "FY2026 Q3", "FY2026
                     "LTM FY2026 Q3"]
 
 
-def _submissions(form="10-K", prior_10k=False, quarterly=False):
+def _submissions(form="10-K", prior_10k=False, quarterly=False, amendment=False):
     rows = [(ACCESSION, "2026-02-24", "2025-12-31", form, "oke-20251231.htm")]
     if prior_10k:   # a FY2024 10-K whose folder serves nothing (no FilingSummary)
         rows.insert(0, ("0001039684-25-000001", "2025-02-25", "2024-12-31", "10-K",
@@ -43,6 +45,8 @@ def _submissions(form="10-K", prior_10k=False, quarterly=False):
     if quarterly:
         rows.insert(0, (ACCESSION_10Q_PRIOR, "2025-11-05", "2025-09-30", "10-Q", "p.htm"))
         rows.append((ACCESSION_10Q, "2026-11-04", "2026-09-30", "10-Q", "oke-20260930.htm"))
+        if amendment:
+            rows.append((ACCESSION_10QA, "2026-11-20", "2026-09-30", "10-Q/A", "oke-20260930a.htm"))
     keys = ["accessionNumber", "filingDate", "reportDate", "form", "primaryDocument"]
     return {"filings": {"recent": {k: [r[i] for r in rows] for i, k in enumerate(keys)},
                         "files": []}}
@@ -58,12 +62,17 @@ class FakeClient:
     ``quarterly=True`` adds the FY2026 Q3 10-Q (statements, notes R11-R13 and R15, the
     primary document) and a metadata-only FY2025 Q3 10-Q. ``calls`` records every URL."""
 
-    def __init__(self, form="10-K", prior_10k=False, quarterly=False):
+    def __init__(self, form="10-K", prior_10k=False, quarterly=False, amendment=None,
+                 broken: tuple = ()):
+        """``amendment``: None, "full" (the 10-Q/A folder serves the same statement pages
+        as the 10-Q) or "empty" (its folder serves nothing). ``broken``: URL prefixes whose
+        requests raise ``requests.ConnectionError`` (a DNS failure)."""
         self.calls: list[str] = []
+        self.broken = tuple(broken)
         self.json = {
             TICKERS_URL: {"0": {"cik_str": CIK, "ticker": "OKE", "title": "ONEOK INC /NEW/"}},
             EXCHANGE_URL: {"fields": ["cik", "name", "ticker", "exchange"], "data": []},
-            SUBMISSIONS_URL: _submissions(form, prior_10k, quarterly),
+            SUBMISSIONS_URL: _submissions(form, prior_10k, quarterly, bool(amendment)),
             FACTS_URL: {"facts": {"us-gaap": {}, "dei": {}}},
         }
         self.text = {
@@ -85,6 +94,9 @@ class FakeClient:
                 FOLDER_10Q + "R15.htm": (q / "NOTE_DEBT.htm").read_text(encoding="utf-8"),
                 FOLDER_10Q + "oke-20260930.htm": _primary_html(),
             })
+            if amendment == "full":
+                self.text.update({FOLDER_10QA + name: self.text[FOLDER_10Q + name]
+                                  for name in ("FilingSummary.xml", "R2.htm", "R6.htm", "R8.htm")})
 
     def get_json(self, url: str) -> dict:
         self.calls.append(url)
@@ -94,6 +106,8 @@ class FakeClient:
 
     def get_text(self, url: str) -> str:
         self.calls.append(url)
+        if any(url.startswith(b) for b in self.broken):
+            raise requests.ConnectionError(f"Failed to resolve 'www.sec.gov' for {url}")
         if url not in self.text:
             raise requests.HTTPError(f"404 for {url}")
         return self.text[url]
@@ -252,8 +266,9 @@ def okeq() -> BuildResult:
     return r
 
 
-def test_quarterly_build_periods_statements_and_checks(okeq):
+def test_quarterly_build_periods_statements_and_checks(okeq, oke):
     r = okeq
+    assert r.coverage == oke.coverage            # coverage reads the annual subset only
     assert r.fy_labels == ["FY2024", "FY2025"]            # the annual window is untouched
     assert r.fcst_labels == ["FY2026E", "FY2027E", "FY2028E", "FY2029E", "FY2030E"]
     assert [p.label for p in r.periods] == ["FY2024", "FY2025", *QUARTERLY_LABELS]
@@ -274,6 +289,7 @@ def test_quarterly_build_periods_statements_and_checks(okeq):
     assert any(m.startswith(f"FY2026 Q3 10-Q {ACCESSION_10Q} -> IS R2, BS R6, CF R8")
                for m in r.log)
     assert any("FY2025 Q3: no 10-Q with all three statements" in m for m in r.log)
+    assert "FY2025 Q3: no 10-Q with all three statements; quarter skipped" in r.warnings
     assert all(m.isascii() for m in r.log)
 
 
@@ -357,3 +373,26 @@ def test_default_build_has_quarterly_on_and_the_old_result_fields(oke):
     assert oke.q_years == 3 and [p.label for p in oke.periods] == ["FY2024", "FY2025"]
     assert oke.zip_bytes and oke.json_bytes
     assert any("not fetched" in w for w in oke.warnings)     # 10-K note pages are not served
+
+
+@pytest.mark.parametrize("amendment, winner", [("full", ACCESSION_10QA), ("empty", ACCESSION_10Q)])
+def test_newest_filing_in_a_quarter_slot_wins_when_it_has_all_three_statements(amendment, winner):
+    # A 10-Q/A filed after the 10-Q shares its fiscal-quarter slot: it supplies the quarter
+    # when it has IS, BS and CF; otherwise the original does (an amendment often re-files
+    # one exhibit only).
+    r = build("OKE", "test admin@example.com", client=FakeClient(quarterly=True, amendment=amendment),
+              progress=lambda m: None, q_years=3, notes=False, companions=False)
+    assert r.statements["BS"].sources["FY2026 Q3"].accession == winner
+    assert r.statements["IS"].sources["FY2026 9M"].accession == winner
+    assert {f["accession"] for f in r.filings_rows} == {ACCESSION, winner}
+    assert any(f"FY2026 Q3 {'10-Q/A' if amendment == 'full' else '10-Q'} {winner} -> IS R2" in m
+               for m in r.log)
+
+
+def test_connection_failure_on_one_10q_is_a_warning_not_a_failed_build():
+    client = FakeClient(quarterly=True, broken=(FOLDER_10Q,))
+    r = build("OKE", "test admin@example.com", client=client, progress=lambda m: None,
+              q_years=3, notes=False, companions=False)
+    assert [p.label for p in r.periods] == ["FY2024", "FY2025"]      # nothing covers the quarters
+    assert "FY2026 Q3: no 10-Q with all three statements; quarter skipped" in r.warnings
+    assert [f["accession"] for f in r.filings_rows] == [ACCESSION]

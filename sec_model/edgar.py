@@ -210,7 +210,7 @@ def locate_statements(client, filing: Filing) -> dict[str, ReportEntry | None]:
     none = {"IS": None, "BS": None, "CF": None}
     try:
         xml = client.get_text(filing.folder_url + "FilingSummary.xml")
-    except requests.HTTPError:
+    except requests.RequestException:      # 404, 5xx after retries, DNS / connection failure
         return none
     candidates = pick_statement_reports(parse_filing_summary(xml))
     located: dict[str, ReportEntry | None] = dict(none)
@@ -218,7 +218,7 @@ def locate_statements(client, filing: Filing) -> dict[str, ReportEntry | None]:
         for rep in cands:
             try:
                 html = client.get_text(filing.folder_url + rep.html_file)
-            except requests.HTTPError:
+            except requests.RequestException:
                 continue
             if any(a in html for a in _ANCHORS[stype]):
                 located[stype] = rep

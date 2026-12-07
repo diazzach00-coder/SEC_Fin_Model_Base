@@ -31,45 +31,52 @@ _DROP = {"script", "style", "ix:header", "head", "title"}
 def _document_text(node) -> str:
     """Text nodes joined: nothing between inline elements, a space around table cells, one
     line break at a block boundary, a blank line for a block without text; whitespace-only
-    text nodes count as a space."""
+    text nodes count as a space. Iterative (an explicit stack), so a document nested
+    thousands of elements deep does not hit the recursion limit."""
     parts: list[str] = []
-    pending = [False]            # a block boundary was crossed since the last text
-
-    def text(s: str) -> bool:
-        if not s.strip():
-            parts.append(" ")
-            return False
-        if pending[0] and parts:
-            parts.append("\n")
-        pending[0] = False
-        parts.append(s)
-        return True
-
-    def walk(n) -> bool:         # whether any text was emitted
+    pending = False                   # a block boundary was crossed since the last text
+    # Stack of (node, entered). A Tag is pushed twice: once to open (push its children),
+    # once more after them to close.
+    stack: list[tuple] = [(node, False)]
+    text_in: list[bool] = []          # per open block: whether it has emitted text
+    while stack:
+        n, closing = stack.pop()
+        if closing:
+            name = (n.name or "").lower()
+            if name in _CELLS:
+                parts.append(" ")
+            elif name not in _INLINE:
+                got = text_in.pop()
+                if not got and name in _PARA_BLOCKS | {"div"}:
+                    parts.append("\n\n")               # an empty block is a blank line
+                pending = True
+            continue
         if isinstance(n, Comment):
-            return False
+            continue
         if isinstance(n, NavigableString):
-            return text(str(n))
+            s_ = str(n)
+            if not s_.strip():
+                parts.append(" ")
+                continue
+            if pending and parts:
+                parts.append("\n")
+            pending = False
+            parts.append(s_)
+            for i in range(len(text_in)):
+                text_in[i] = True
+            continue
         if not isinstance(n, Tag):
-            return False
+            continue
         name = (n.name or "").lower()
         if name in _DROP:
-            return False
-        if name in _INLINE:
-            return any([walk(c) for c in n.children])
+            continue
         if name in _CELLS:
             parts.append(" ")
-            got = any([walk(c) for c in n.children])
-            parts.append(" ")
-            return got
-        pending[0] = True
-        got = any([walk(c) for c in n.children])
-        if not got and name in _PARA_BLOCKS | {"div"}:
-            parts.append("\n\n")                       # an empty block is a blank line
-        pending[0] = True
-        return got
-
-    walk(node)
+        elif name not in _INLINE:
+            pending = True
+            text_in.append(False)
+        stack.append((n, True))
+        stack.extend((c, False) for c in reversed(list(n.children)))
     return "".join(parts)
 
 

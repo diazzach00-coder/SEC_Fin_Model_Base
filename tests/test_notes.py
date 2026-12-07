@@ -517,3 +517,9 @@ def test_collect_turns_a_parse_failure_into_a_warning(monkeypatch):
     assert [(r.note_no, r.title) for r in records] == [(1, "Debt"), (3, "Segments")]
     assert warnings == ["FY2026 Q3 10-Q: note 2 'EQUITY' not parsed "
                         "(ValueError: cannot parse this page)"]
+
+
+def test_html_to_text_survives_very_deep_nesting():
+    depth = 1500
+    html = "<html><body>" + "<div>" * depth + "deep text" + "</div>" * depth + "<p>after</p></body></html>"
+    assert notes.html_to_text(html) == "deep text\nafter\n"

@@ -123,6 +123,7 @@ class _Run:
         self.no_filing: set[str] = set()   # FYs none of whose filings has all three statements
         self.located: dict[str, dict] = {}  # accession -> {stype: ReportEntry} of parsed filings
         self.quarters: dict[str, tuple[int, int]] = {}   # 10-Q accession -> (fy, q)
+        self.warnings: list[str] = []      # quarters skipped; notes problems are added later
 
     def say(self, msg: str) -> None:
         self.log.append(msg)
@@ -214,6 +215,7 @@ class _Run:
                  f"(max |check| {bal:.4f})")
 
         notes, warnings, filings_rows = self._notes_and_filings(used + q_used, notes_on)
+        warnings = self.warnings + warnings
         facts_rows = facts_from(statements, forecast, periods, {
             "ticker": t, "currency": currency, "entity_type": entity_type,
             "fy_labels": list(fy_labels), "fcst_labels": list(fcst_labels),
@@ -292,7 +294,9 @@ class _Run:
         for (fy, qn), candidates in slots.items():
             chosen = choose_source_filing(self.client, candidates)
             if chosen is None:
-                self.say(f"FY{fy} Q{qn}: no 10-Q with all three statements")
+                msg = f"FY{fy} Q{qn}: no 10-Q with all three statements"
+                self.say(msg)
+                self.warnings.append(msg + "; quarter skipped")
                 continue
             filing, located = chosen
             self.say(f"FY{fy} Q{qn} {filing.form} {filing.accession} -> " + _located_text(located))

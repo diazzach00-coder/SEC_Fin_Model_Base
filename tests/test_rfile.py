@@ -244,3 +244,12 @@ def test_trailing_footnote_marker_is_not_part_of_the_row_key(marker):
 def test_parenthetical_words_stay_in_the_row_key():
     s = parse_rfile(_cash_page("Cash at end of period (restated)"), "CF", "u")
     assert s.rows[1].key == f"{CASH_TAG}|Cash at end of period (restated)"
+
+
+def test_uppercase_series_letter_is_not_a_footnote_marker():
+    # "Series (A)" names a class; only lower-case letters, roman numerals and digits are
+    # footnote markers.
+    s = parse_rfile(_cash_page("Preferred stock, Series (A)"), "CF", "u")
+    assert s.rows[1].key == f"{CASH_TAG}|Preferred stock, Series (A)"
+    s = parse_rfile(_cash_page("Cash at end of period (IV)"), "CF", "u")
+    assert s.rows[1].key == f"{CASH_TAG}|Cash at end of period (IV)"

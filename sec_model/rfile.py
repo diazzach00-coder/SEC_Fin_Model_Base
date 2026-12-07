@@ -22,7 +22,8 @@ _DEFREF = re.compile(r"defref_([\w\-]+)(?:=([\w\-]+))?")
 _FOOTNOTE = re.compile(r"\[\d+\]")
 # Trailing footnote markers a filer adds to a label in one filing but not another:
 # "... end of period (a)", "(1)", "(iv)", "(a)(b)". Kept in the label, left out of the key.
-_TRAILING_MARKER = re.compile(r"(\s*\((?:[a-z]|\d{1,2}|[ivx]{1,4})\))+$", re.I)
+# Lower-case only: "Series (A)" names a class of stock, not a footnote.
+_TRAILING_MARKER = re.compile(r"(\s*\((?:[a-z]|\d{1,2}|[ivx]{1,4})\))+$")
 _PAD_EM = re.compile(r"padding-left:\s*([\d.]+)\s*em", re.I)
 _SCALES = {"Millions": 1.0, "Thousands": 0.001, "Billions": 1000.0}
 _EMPTY = {"", "—", "–", "-"}

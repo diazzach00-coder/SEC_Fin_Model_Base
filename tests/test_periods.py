@@ -129,3 +129,14 @@ def test_covered_periods_drops_quarters_no_income_statement_column_covers():
     # Without the 10-K the Q4* and the LTM have no FY2025 component.
     assert [p.label for p in covered_periods(quarterly, [q3])] == ["FY2025 Q3", "FY2025 9M",
                                                                    "FY2026 Q3", "FY2026 9M"]
+
+
+def test_quarterly_slots_newest_filed_first_and_amendment_shares_the_slot():
+    from sec_model.periods import quarterly_slots
+    annual = annual_periods(["FY2025"], {"FY2025": date(2025, 12, 31)})
+    orig = Filing(1, "0000000001-26-000039", "10-Q", date(2026, 11, 4), date(2026, 9, 30), "a.htm")
+    amend = Filing(1, "0000000001-26-000045", "10-Q/A", date(2026, 11, 20), date(2026, 9, 30), "b.htm")
+    q2 = Filing(1, "0000000001-26-000030", "10-Q", date(2026, 8, 5), date(2026, 6, 30), "c.htm")
+    slots = quarterly_slots([orig, q2, amend], annual, 12, 31, 3)
+    assert list(slots) == [(2026, 2), (2026, 3)]
+    assert [f.accession for f in slots[(2026, 3)]] == [amend.accession, orig.accession]
