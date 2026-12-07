@@ -3,7 +3,10 @@
 ``python tests/golden_digest.py OUT.json`` writes the digest of the OKE fixture workbook
 built by ``build_workbook`` WITHOUT ``periods`` (the annual path) with whatever
 ``sec_model`` is first on ``sys.path``. The golden file was generated this way from a
-worktree of commit 28d5f29 (before period-aware sheets):
+worktree of commit 28d5f29 (before period-aware sheets), with this checkout's
+``tests/oke_build.py`` (so ``oke_build.golden_facts`` -- the one companyfacts fact that
+flips IncomeTax -- is injected on both sides; regenerated 2026-12-07 when that fact was
+added, which changed only the two IncomeTax Mapping formulas):
 
     git worktree add --detach <scratch> 28d5f29
     PYTHONPATH=<scratch> python tests/golden_digest.py tests/fixtures/golden/oke_annual_28d5f29.json

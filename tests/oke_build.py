@@ -111,13 +111,23 @@ def quarterly() -> OkeBuild:
     return OkeBuild(periods, statements, mapping, kwargs, notes, filings_rows, forecast)
 
 
+# One companyfacts fact (the sign authority) for the golden path: OKE reports income tax as
+# "(1,028)"; the fact is +1,028 (expense positive), so IncomeTax is flipped in every year.
+GOLDEN_FACTS = {"IncomeTaxExpenseBenefit": {"FY2024": 998.0, "FY2025": 1028.0}}
+
+
+def golden_facts(tag: str) -> dict:
+    return GOLDEN_FACTS.get(tag, {})
+
+
 def annual_only() -> OkeBuild:
-    """The OKE 10-K alone through the annual (pre-quarterly) path the pipeline uses."""
+    """The OKE 10-K alone through the annual (pre-quarterly) path the pipeline uses, with
+    ``golden_facts`` as the companyfacts sign authority."""
     pk = {st: _parse("OKE", st) for st in ("IS", "BS", "CF")}
     sup = designated_suppliers([(K, pk)], FY_ENDS)
     statements = {st: merge_statements([(K, pk[st])], FY_LABELS, FY_ENDS, sup)
                   for st in ("IS", "BS", "CF")}
-    mapping = normalize_expense_signs(resolve(statements), lambda tag: {})
+    mapping = normalize_expense_signs(resolve(statements), golden_facts)
     filings_per_fy = [("FY2024", "10-K", K.accession, K.filing_date),
                       ("FY2025", "10-K", K.accession, K.filing_date)]
     kwargs, forecast = _model(statements, mapping, None, filings_per_fy)

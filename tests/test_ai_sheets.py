@@ -168,7 +168,7 @@ def test_ai_guide(wbq):
     text = "\n".join(str(c.value) for row in ws.iter_rows() for c in row if c.value)
     for q in A.EXAMPLE_QUESTIONS:
         assert q in text
-    assert ("Which quarter had the largest change in total debt, and what do the Debt and "
+    assert ("Which quarter had the largest total-debt decrease (deleveraging), and what do the Debt and "
             "Liquidity notes for that quarter say?") in text
     for needle in ("Facts.fiscal_year = Notes.fiscal_year", "Facts.fiscal_quarter = "
                    "Notes.fiscal_quarter", "Notes.accession = Facts.accession", "Q4*", "9M",
@@ -256,9 +256,14 @@ def test_ai_guide_balance_sheet_cautions(wbq):
                    "short-term borrowings", "commercial paper", "current maturities of "
                    "long-term debt", "Total debt concept is NOT in Facts",
                    "need not be one quarter apart", "Report the span",
-                   "[…truncated; full text in the companion JSON]", "companion JSON"):
+                   "[…truncated; full text in the companion JSON]", "companion JSON",
+                   # the join ruling: decreases, a total-debt line alone, issuance costs out
+                   "largest total-debt decrease", "deleveraging", "use it alone",
+                   "total debt or total borrowings", "debt issuance costs", "the maximum"):
         assert needle in text, needle
     assert "ends with 'truncated'" not in text
+    assert "absolute change" not in text
+    assert "largest change in total debt" not in text
 
 
 # ---- annual-only invariance --------------------------------------------------------------
@@ -325,7 +330,15 @@ def annual_xlsx():
     return golden_digest.annual_xlsx()
 
 
-def test_annual_only_workbook_matches_the_golden_snapshot(annual_xlsx):
+@pytest.mark.parametrize("shape", ["plain", "pipeline"])
+def test_annual_only_workbook_matches_the_golden_snapshot(annual_xlsx, shape):
+    # "plain": build_workbook without periods (how the golden was generated); "pipeline":
+    # the call the pipeline makes in annual-only mode (periods = the annual periods, no
+    # notes, model_values). Both must reproduce the golden sheets.
+    if shape == "pipeline":
+        b = annual_only()
+        annual_xlsx = build_workbook(**b.kwargs, periods=b.periods, notes=[],
+                                     model_values=b.forecast, q_years=0, notes_on=False)
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     got = golden_digest.digest(annual_xlsx)
     assert got["sheet_order"] == golden["sheet_order"]
@@ -345,3 +358,52 @@ def test_golden_digest_catches_annual_changes(annual_xlsx, sheet, change):
     wb.save(buf)
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     assert golden_digest.digest(buf.getvalue())[sheet] != golden[sheet]
+
+
+def test_ai_guide_label_ambiguity_and_entity_units(okeq):
+    # Rows can share a label (dimension members, current vs non-current): the guide says so,
+    # names the |...Member marker and tells the reader to select by line_key / xbrl_tag.
+    text = " ".join(t for _, t in A.guide_lines(A.GuideInfo(company="X", ticker="OKE")))
+    for needle in ("share a label", "Member", "never sum rows that share a label",
+                   "select by line_key", "rows without a member"):
+        assert needle in text, needle
+    assert "per share" in text and "per unit" not in text
+    lp = " ".join(t for _, t in A.guide_lines(A.GuideInfo(company="X", ticker="EPD",
+                                                          entity_type="partnership")))
+    assert "per unit" in lp and "MM units" in lp
+
+
+def test_facts_member_rows_carry_the_member_in_the_label(okeq):
+    rows = A.facts_from(okeq.statements, None, okeq.periods, {"ticker": "OKE", "currency": "USD"})
+    member = [r for r in rows if "Member" in r["line_key"]]
+    assert member, "the OKE fixture has dimension-member revenue rows"
+    for r in member:
+        assert r["label"].endswith("]") and "Member" not in r["label"], r["label"]
+    sales = next(r for r in member if r["line_key"].endswith("oke_CommoditySalesMember"))
+    assert sales["label"].endswith(" [CommoditySales]") and sales["label"].startswith("Total revenues")
+    # The total is the row keyed by the bare tag: its label carries no member.
+    total = [r for r in rows if r["line_key"] == sales["xbrl_tag"]]
+    assert total and all("[" not in r["label"] for r in total)
+    plain = [r for r in rows if "|" not in r["line_key"]]
+    assert all("[" not in r["label"] for r in plain)
+
+
+def test_quarterly_window_says_ltm_none_when_the_latest_filing_is_a_10k(okeq):
+    without_ltm = [p for p in okeq.periods if p.kind != "ltm"]
+    assert quarterly_window(without_ltm) == ("FY2025–FY2026 Q3; LTM: none — FY2025 is the "
+                                             "latest twelve months")
+    assert quarterly_window(okeq.periods) == "FY2025–FY2026 Q3"
+
+
+def test_golden_path_build_flips_income_tax_uniformly():
+    # oke_build.annual_only injects one companyfacts fact (IncomeTaxExpenseBenefit FY2025
+    # positive) so the IncomeTax row is flipped; the Mapping row reads -INDEX( in every
+    # fiscal-year column.
+    b = annual_only()
+    assert b.mapping["IncomeTax"]["FY2025"].sign == -1 and b.mapping["IncomeTax"]["FY2024"].sign == -1
+    wb = load_workbook(BytesIO(build_workbook(**b.kwargs)))
+    ws = wb["Mapping"]
+    row = next(r for r in range(1, ws.max_row + 1) if ws.cell(r, 1).value == "IncomeTax")
+    cells = [ws.cell(row, c).value for c in range(1, ws.max_column + 1)
+             if isinstance(ws.cell(row, c).value, str) and "INDEX(" in ws.cell(row, c).value]
+    assert len(cells) == 2 and all("-INDEX(" in v for v in cells)
