@@ -467,7 +467,7 @@ OKE regenerated on the warm cache (`--quarters 3 --excel --out out/stage_a OKE`)
   (its 9M / Q3 periods covered by a later filing's comparatives are not a skip); a located 10-Q
   statement page without a report table (`parse_rfile` ValueError) is a warning and skips that
   filing; annual As-Reported cells are filled from annual forms only, so a 10-Q's prior-FYE
-  comparative (752.867 against the 10-K's 753.0) never supplies an annual cell; the AI Guide
+  comparative (753.0 against the 10-K's 752.867 for OKE FY2022 intangibles) never supplies an annual cell; the AI Guide
   units paragraph says "per unit" / "MM units" for a partnership; `write_md` always titles the
   file with the ticker; README/regress/acceptance wording as listed in the review.
 

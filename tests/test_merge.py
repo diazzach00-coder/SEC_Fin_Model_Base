@@ -407,10 +407,11 @@ def test_rows_differing_only_by_a_footnote_marker_merge_into_one_row():
 
 
 def test_annual_cells_are_never_supplied_by_a_10q_comparative():
-    # The 10-Q (filed later) carries a prior-FYE balance-sheet comparative (752.867, a
-    # different rounding) and a line the 10-K lacks. Annual periods take values from annual
-    # forms only: the 10-K's 753.0 stays, and the 10-Q-only line has no FY2025 value while
-    # its own quarter is supplied.
+    # The 10-Q (filed later) carries a prior-FYE balance-sheet comparative with a different
+    # rounding and a line the 10-K lacks. Annual periods take values from annual forms only:
+    # the 10-K's figure stays, and the 10-Q-only line has no FY2025 value while its own quarter
+    # is supplied. (Numbers here are synthetic; in the real OKE FY2022 intangibles case the
+    # 10-K reads 752.867 and the 10-Q comparative 753.0.)
     from sec_model.periods import annual_periods, quarterly_periods, select_periods
     fye, q3 = date(2025, 12, 31), date(2026, 9, 30)
     annual = annual_periods(["FY2025"], {"FY2025": fye})
