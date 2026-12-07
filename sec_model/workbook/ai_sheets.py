@@ -14,6 +14,7 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font
 from openpyxl.worksheet.table import Table, TableStyleInfo
 
+from sec_model.labels import unit_noun
 from sec_model.notes import chunk
 from sec_model.types import Filing, MergedStatement, NoteRecord, Period
 from . import styles as S
@@ -85,6 +86,7 @@ def facts_from(statements: dict[str, MergedStatement], model_values: dict | None
             if row.is_abstract:
                 continue
             unit = unit_note(row.unit, stmt.currency, entity)
+            label = facts_label(row.key, row.label)
             for p in plist:
                 v = row.values.get(p.label)
                 if v is None:
@@ -93,7 +95,7 @@ def facts_from(statements: dict[str, MergedStatement], model_values: dict | None
                 derived = is_derived_cell(stmt, row, p)
                 out.append({
                     "ticker": ticker, "statement": stype, "line_key": row.key,
-                    "label": row.label, "xbrl_tag": row.tag, "period_label": p.label,
+                    "label": label, "xbrl_tag": row.tag, "period_label": p.label,
                     "period_end": p.end, "months": None if stype == "BS" else p.months,
                     "fiscal_year": p.fy or _fy_of(p.label),
                     "fiscal_quarter": None if p.kind == "annual" else p.q,
@@ -105,6 +107,19 @@ def facts_from(statements: dict[str, MergedStatement], model_values: dict | None
                     "r_file_url": (src.r_url or None) if src else None})
     out.extend(_model_facts(model_values or {}, meta, ticker, currency, entity))
     return out
+
+
+def facts_label(key: str, label: str) -> str:
+    """The Facts label: the line's label, plus `` [Member]`` when the row key names a
+    dimension member (``tag|label|oke_CommoditySalesMember`` -> ``Revenues [CommoditySales]``),
+    so a segment breakdown is never mistaken for the total that shares its label."""
+    if "|" not in key:
+        return label
+    last = key.rsplit("|", 1)[-1]
+    if not last.endswith("Member"):
+        return label
+    short = last.split("_", 1)[-1].removesuffix("Member")
+    return f"{label} [{short}]" if short else label
 
 
 def _model_facts(values: dict, meta: dict, ticker: str, currency: str, entity: str) -> list:
@@ -288,11 +303,12 @@ class GuideInfo:
     notes_on: bool = True
     truncated: bool = False                  # the size cap shortened some notes
     sheet_names: list[str] = field(default_factory=list)
+    entity_type: str = "corporation"         # "corporation" | "partnership" (units wording)
 
 
 EXAMPLE_QUESTIONS = [
-    "Which quarter had the largest change in total debt, and what do the Debt and "
-    "Liquidity notes for that quarter say?",
+    "Which quarter had the largest total-debt decrease (deleveraging), and what do the Debt "
+    "and Liquidity notes for that quarter say?",
     "Revenue jumped in one quarter. Which filing reported it, and what does that "
     "filing's MD&A say drove it?",
     "Was the latest Q4* (derived fourth quarter) cash from operations unusual, and is "
@@ -330,6 +346,7 @@ _SHEETS = [
 def guide_lines(info: GuideInfo) -> list[tuple[str, str]]:
     """(style, text) rows of the AI Guide: style "h1", "h2" or "" (body)."""
     q = info.quarterly_window
+    noun = unit_noun(info.entity_type)
     lines: list[tuple[str, str]] = [
         ("h1", f"AI Guide: how to read this workbook ({info.company}, {info.ticker})"),
         ("", "Written for an assistant (such as Claude in Excel) reading this workbook. Every "
@@ -360,10 +377,10 @@ def guide_lines(info: GuideInfo) -> list[tuple[str, str]]:
         ("", "Forecast years end in E (FY2027E) and appear only in the Model, Drivers, DCF and "
              "the Model rows of Facts."),
         ("h2", "Units"),
-        ("", f"Money is in millions of {info.currency} ($MM). Share counts are in millions "
-             "(MM shares, or MM units for a partnership). Per-share figures are in "
-             f"{info.currency} per share. Percentages in the Model are fractions (0.05 = 5%). "
-             "The unit column of Facts says which applies to each row."),
+        ("", f"Money is in millions of {info.currency} ($MM). {noun.capitalize()} counts are in "
+             f"millions (MM {noun}s). Per-{noun} figures are in {info.currency} per {noun}. "
+             "Percentages in the Model are fractions (0.05 = 5%). The unit column of Facts says "
+             "which applies to each row."),
         ("h2", "Facts columns"),
         ("", "ticker; statement (IS, BS, CF for the As-Reported statements, Model for Model "
              "lines); line_key (the row key on the As-Reported sheet, column A, or the Model "
@@ -377,17 +394,24 @@ def guide_lines(info: GuideInfo) -> list[tuple[str, str]]:
         ("", "For debt, cash, revenue and the like, filter statement and label (or xbrl_tag), "
              "e.g. label containing 'debt' on statement BS; line_key identifies one line "
              "across periods."),
+        ("", "Rows can share a label. A line_key ending in |...Member (the label then carries "
+             "the member in brackets, e.g. 'Revenues [CommoditySales]') is a segment or "
+             "dimension breakdown of the line with the bare label; current and non-current "
+             "lines, or the same tag reported twice, can also share a label: never sum rows "
+             "that share a label; select by line_key or xbrl_tag. Totals are the rows without "
+             "a member."),
         ("h2", "Balance sheet rows: read before computing changes"),
         ("", "A balance sheet is a point in time, so Facts repeats ONE date under several "
              "labels: the Q4* row equals the fiscal-year row (same period_end), the 9M row "
              "equals the Q3 row, and the LTM row equals the latest quarter. Before computing "
              "changes, keep one row per line_key and period_end (drop duplicate period_end "
              "values, preferring the row whose source is reported)."),
-        ("", "There may be no single total-debt line. Total debt = short-term borrowings / "
-             "commercial paper + current maturities of long-term debt + long-term debt: sum the "
-             "BS rows whose label contains debt, borrowing, commercial paper or notes payable "
-             "(skip abstract headings and lines such as debt issuance costs already netted). "
-             "The Mapping sheet's Total debt concept is NOT in Facts in this version."),
+        ("", "Total debt: if a BS row's label matches total debt or total borrowings, use it "
+             "alone. Otherwise total debt = short-term borrowings / commercial paper + current "
+             "maturities of long-term debt + long-term debt: sum the BS rows whose label "
+             "contains debt, borrowing, commercial paper or notes payable, excluding debt "
+             "issuance costs (and abstract headings), one row per line_key. The Mapping "
+             "sheet's Total debt concept is NOT in Facts in this version."),
         ("", "Consecutive balance-sheet points need not be one quarter apart: when only the "
              "latest 10-Q of a year is in the window the next point after a fiscal year end can "
              "be Q3 (nine months later). Report the span of each change (from period_end to "
@@ -424,16 +448,18 @@ def guide_lines(info: GuideInfo) -> list[tuple[str, str]]:
                           f"in the Notes sheet; their text ends with '{TRUNCATED_SUFFIX.strip()}' "
                           "and the full text is in the companion JSON file."))
     steps = [
-        "Filter Facts to statement = BS and the debt lines (labels containing debt, borrowing, "
-        "commercial paper or notes payable: short-term borrowings + current maturities + "
-        "long-term debt); keep one row per line_key and period_end (drop the duplicate "
-        "period_end rows of Q4*, 9M and LTM, preferring source = reported); sum the lines per "
-        "period_end, sort by period_end and compute the change from each point to the next, "
-        "stating the span (e.g. 2025-12-31 to 2026-09-30 is nine months, not one quarter). "
-        "Take the point with the largest absolute change and note its fiscal_year and "
-        "fiscal_quarter. Then filter Notes to the same fiscal_year and fiscal_quarter (or that "
-        "row's accession) and title matching debt, credit, liquidity or subsequent; read the "
-        "text (all parts) and cite the accession and filing_date.",
+        "Filter Facts to statement = BS. If a row's label matches total debt or total "
+        "borrowings use it alone; otherwise take the rows whose label contains debt, "
+        "borrowing, commercial paper or notes payable, excluding debt issuance costs. Keep one "
+        "row per line_key and period_end (drop the duplicate period_end rows of Q4*, 9M and "
+        "LTM, preferring source = reported); sum per period_end, sort by period_end and "
+        "compute the change from each balance-sheet date to the next. Take the largest "
+        "total-debt decrease (the most negative change; this is deleveraging -- for an "
+        "increase take the maximum instead) and report the span between the two balance-sheet "
+        "dates (e.g. 2025-12-31 to 2026-09-30 is nine months, not one quarter); note that "
+        "row's fiscal_year and fiscal_quarter. Then filter Notes to the same fiscal_year and "
+        "fiscal_quarter (or that row's accession) and title matching debt, credit, liquidity "
+        "or subsequent; read the text (all parts) and cite the accession and filing_date.",
         "Filter Facts to statement = IS and the revenue line, compare quarters (period_label "
         "like FY2026 Q3) and find the jump; take that row's accession. Filter Notes to that "
         "accession with note_no = 0 and title MD&A, and search the text for revenue; cite the "
