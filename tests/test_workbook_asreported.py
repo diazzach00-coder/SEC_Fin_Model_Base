@@ -526,3 +526,22 @@ def test_mapping_status_uses_the_latest_annual_label_not_ltm(okeq):
     r = info["rows"]["Revenue"]
     assert (ws.cell(r, 2).value, ws.cell(r, 3).value) == ("OK", "IS (As Reported)")
     assert ws.cell(r, info["key_cols"]["LTM FY2026 Q3"]).value is None
+
+
+def test_mapping_sheet_sign_prefix_is_uniform_across_period_columns(okeq):
+    # The annual flip decision (companyfacts) carries to the quarterly columns of the same
+    # tag: the IncomeTax row reads "-INDEX(" in every period column, never a mix.
+    from sec_model.mapping import normalize_expense_signs, resolve
+    mapping = normalize_expense_signs(
+        resolve(okeq.statements),
+        lambda tag: {"FY2024": 998.0, "FY2025": 1028.0} if tag == "IncomeTaxExpenseBenefit" else {})
+    wb = Workbook()
+    for st in ("IS", "BS", "CF"):
+        write_as_reported(wb, okeq.statements[st], SHEET_NAMES[st], "corporation", mapping)
+    labels = [p.label for p in okeq.periods]
+    info = write_mapping(wb, mapping, dict(SHEET_NAMES), okeq.statements, labels)
+    ws, r = wb["Mapping"], info["rows"]["IncomeTax"]
+    prefixes = {lb: ('-INDEX(' in ws.cell(r, info["value_cols"][lb]).value) for lb in labels}
+    assert prefixes == {lb: True for lb in labels}, prefixes
+    r2 = info["rows"]["Revenue"]
+    assert all('-INDEX(' not in ws.cell(r2, info["value_cols"][lb]).value for lb in labels)

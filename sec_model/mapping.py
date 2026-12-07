@@ -382,6 +382,22 @@ EXPENSE_CONCEPTS = ("TotalCostsAndExpenses", "DA", "Impairments", "InterestExpen
 # attributable to NCI is legitimately negative.
 _NEVER_NEGATIVE = ("TotalCostsAndExpenses", "DA", "Impairments", "InterestExpense")
 _STD_TAG = re.compile(r"us-gaap_\w+")
+_ANNUAL_LABEL = re.compile(r"FY(\d{4})$")
+_PERIOD_FY = re.compile(r"(?:LTM )?FY(\d{4})\b")
+
+
+def _reference_annual(label: str, annual: list[str]) -> str | None:
+    """The annual label whose sign decision a quarterly label inherits: its own fiscal
+    year's when that year has an annual column, else the latest annual before it (the
+    quarters of the year in progress and the LTM read the latest 10-K's decision)."""
+    m = _PERIOD_FY.search(label)
+    if m is None or not annual:
+        return None
+    fy = int(m.group(1))
+    if f"FY{fy}" in annual:
+        return f"FY{fy}"
+    earlier = [lb for lb in annual if int(lb[2:]) < fy]
+    return max(earlier, key=lambda lb: int(lb[2:])) if earlier else annual[-1]
 
 
 def normalize_expense_signs(mapping: dict[str, dict[str, ConceptValue]],
@@ -396,6 +412,12 @@ def normalize_expense_signs(mapping: dict[str, dict[str, ConceptValue]],
     no fact for the year are flipped only when negative, and only for concepts that cannot
     be negative. A label-fallback hit on another us-gaap element is left as reported. The
     input mapping is not modified.
+
+    Quarterly, year-to-date, derived Q4* and LTM labels (anything but ``FYdddd``) have no
+    companyfacts fact: each takes the flip decision of its fiscal year's annual label for
+    the same tag (``_reference_annual``: the latest 10-K's for the year in progress and the
+    LTM), so a row's sign is uniform across every period column. A quarterly label whose
+    tag differs from the annual's keeps the fallback rule.
     """
     cache: dict[str, dict[str, float]] = {}
 
@@ -410,20 +432,36 @@ def normalize_expense_signs(mapping: dict[str, dict[str, ConceptValue]],
         if name not in mapping or name not in concepts:
             continue
         listed = set(concepts[name].tags)
+        by_label = mapping[name]
+        annual = [lb for lb in by_label if _ANNUAL_LABEL.fullmatch(lb)]
+        flipped: dict[str, bool] = {}
+
+        def decide(lb: str, cv: ConceptValue) -> bool:
+            if not cv.value or cv.status == "UNMAPPED":
+                return False
+            std = bool(cv.tag and _STD_TAG.fullmatch(cv.tag))
+            bare = (cv.tag or "").removeprefix("us-gaap_")
+            f = fact(bare, lb) if std and bare in listed else None
+            if f:
+                return (cv.value > 0) != (cv.sign * f > 0)
+            if not std or bare in listed:
+                return cv.value < 0 and name in _NEVER_NEGATIVE
+            # else: a label-fallback hit on some other us-gaap element, whose XBRL sign
+            # need not match the concept (KMI "(Gain) loss on divestitures and
+            # impairments"): left as reported.
+            return False
+
+        for lb in annual:
+            flipped[lb] = decide(lb, by_label[lb])
         fixed = {}
-        for fy, cv in mapping[name].items():
-            flip = False
-            if cv.value and cv.status != "UNMAPPED":
-                std = bool(cv.tag and _STD_TAG.fullmatch(cv.tag))
-                bare = (cv.tag or "").removeprefix("us-gaap_")
-                f = fact(bare, fy) if std and bare in listed else None
-                if f:
-                    flip = (cv.value > 0) != (cv.sign * f > 0)
-                elif not std or bare in listed:
-                    flip = cv.value < 0 and name in _NEVER_NEGATIVE
-                # else: a label-fallback hit on some other us-gaap element, whose XBRL sign
-                # need not match the concept (KMI "(Gain) loss on divestitures and
-                # impairments"): left as reported.
-            fixed[fy] = replace(cv, value=-cv.value, sign=-cv.sign) if flip else cv
+        for lb, cv in by_label.items():
+            if lb in flipped:
+                flip = flipped[lb]
+            else:
+                ref = _reference_annual(lb, annual)
+                inherit = (ref is not None and cv.tag and cv.tag == by_label[ref].tag
+                           and cv.value and cv.status != "UNMAPPED")
+                flip = flipped[ref] if inherit else decide(lb, cv)
+            fixed[lb] = replace(cv, value=-cv.value, sign=-cv.sign) if flip else cv
         out[name] = fixed
     return out

@@ -1102,3 +1102,52 @@ def test_resolve_keeps_fy_labels_without_a_period():
     s.fy_ends.pop("FY2025")
     s.periods = s.periods[:1]
     assert list(resolve({"IS": s})["Revenue"]) == ["FY2024", "FY2025"]
+
+
+def test_quarterly_labels_follow_the_annual_sign_decision_for_the_same_tag():
+    # OKE reports income tax negative ("(1,028)"); companyfacts says the FY2025 fact is
+    # +1,028 (expense positive), so the annual cell is flipped. Quarterly, ytd, Q4* and LTM
+    # labels have no companyfacts fact: they must take the annual decision of their fiscal
+    # year (FY2026 and the LTM: the latest annual, FY2025) for the same tag -- not the
+    # never-negative fallback, which left them unflipped (and kept the +26 quarter as is).
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    from oke_build import quarterly
+    from sec_model.mapping import normalize_expense_signs, resolve
+    raw = resolve(quarterly().statements)
+    tax = raw["IncomeTax"]
+    assert tax["FY2025"].value == -1028.0 and tax["FY2026 Q3"].value == 26.0
+
+    def facts(tag):
+        return {"FY2024": 998.0, "FY2025": 1028.0} if tag == "IncomeTaxExpenseBenefit" else {}
+    out = normalize_expense_signs(raw, facts)["IncomeTax"]
+    assert out["FY2025"].sign == -1 and out["FY2025"].value == 1028.0
+    for lb in ("FY2025 Q3", "FY2025 9M", "FY2025 Q4*", "FY2026 Q3", "FY2026 9M", "LTM FY2026 Q3"):
+        assert out[lb].sign == out["FY2025"].sign == -1, lb
+        assert out[lb].value == -tax[lb].value, lb
+    assert out["FY2026 Q3"].value == -26.0           # the benefit quarter follows the row's sign
+    # Without a fact nothing flips, annual or quarterly (IncomeTax may be negative).
+    same = normalize_expense_signs(raw, lambda tag: {})["IncomeTax"]
+    assert all(cv.sign == 1 for cv in same.values())
+    # An annual that is NOT flipped keeps its quarters unflipped too, even when negative.
+    out2 = normalize_expense_signs(raw, lambda tag: {"FY2025": -1028.0}
+                                   if tag == "IncomeTaxExpenseBenefit" else {})["IncomeTax"]
+    assert all(cv.sign == 1 for cv in out2.values())
+
+
+def test_quarterly_label_with_another_tag_keeps_its_own_rule():
+    from dataclasses import replace
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    from oke_build import quarterly
+    from sec_model.mapping import normalize_expense_signs, resolve
+    raw = resolve(quarterly().statements)
+    tax = dict(raw["IncomeTax"])
+    tax["FY2026 9M"] = replace(tax["FY2026 9M"], tag="us-gaap_IncomeTaxExpenseBenefitContinuingOperations")
+    raw = {**raw, "IncomeTax": tax}
+    out = normalize_expense_signs(raw, lambda tag: {"FY2025": 1028.0}
+                                  if tag == "IncomeTaxExpenseBenefit" else {})["IncomeTax"]
+    assert out["FY2025"].sign == -1 and out["FY2026 Q3"].sign == -1
+    assert out["FY2026 9M"].sign == 1            # different tag: no annual decision to inherit
