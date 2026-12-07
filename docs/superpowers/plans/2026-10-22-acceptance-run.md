@@ -266,3 +266,174 @@ section 1.
   FY2027E-FY2030E and the normal forecast fill for FY2026E, which matches the shortfall years.
 - **Value per share / unit, before -> after this release:** OKE 113.02 / 150.37 -> 105.28 /
   148.23; EPD 26.01 / 20.67 -> 23.72 / 19.84. The whole move is the `JV_TOGGLE` default.
+
+## 7. 2026-12-06 Stage A: quarterly history, notes, AI sheets (branch `quarterly-notes`)
+
+Branch `quarterly-notes` at 16b8163 and after (Task 6 of the Stage A plan). `pytest tests -W
+error -m "not network"`: 474 passed. The `.cache/` had expired (7-day TTL), so every build
+below re-fetched its pages; the seconds are cold-fetch times.
+
+### 7.1 Annual-only (`--quarters 0`) must match section 6
+
+```
+python scripts/regress.py --quarters 0 --ua "SEC-Model-Framework regression admin@secmodelframework.dev" \
+    OKE EPD ET KMI WMB MPLX TRGP KNTK ENB AAPL CVX JPM TRP XOM
+```
+
+Result: **13 of 14 pass; exit code 0.** XOM KNOWN (section 4), TRP the 40-F message.
+No FAIL check, every `bal` below 1e-6, no `#REF!`. `10-25` is the section 6 column.
+
+| Ticker | Years | P/W/F/S | 10-25 | cov | bal | s | KB |
+|---|---|---|---|---|---|---|---|
+| OKE | 10 FY2016-FY2025 | 160/0/0/93 | 160/0/0/93 | 0 | 1.5e-11 | 11.0 | 230 |
+| EPD | 10 FY2016-FY2025 | 150/10/0/123 | 150/10/0/123 | 0 | 1.5e-11 | 75.9 | 216 |
+| ET | 10 FY2016-FY2025 | 160/0/0/105 | 160/0/0/105 | 0 | 2.9e-11 | 81.8 | 251 |
+| KMI | 10 FY2016-FY2025 | 151/9/0/135 | 151/9/0/135 | 0 | 1.5e-11 | 81.1 | 241 |
+| WMB | 10 FY2016-FY2025 | 160/0/0/70 | 160/0/0/70 | 0 | 1.5e-11 | 80.3 | 235 |
+| MPLX | 10 FY2016-FY2025 | 158/2/0/142 | 158/2/0/142 | 0 | 0.0 | 263.2 | 291 |
+| TRGP | 10 FY2016-FY2025 | 159/0/0/99 | 159/0/0/99 | 0 | 3.6e-12 | 77.2 | 230 |
+| KNTK | 9 FY2017-FY2025 | 143/1/0/90 (see note) | 143/1/0/90 | 0 | 1.8e-12 | 14.3 | 251 |
+| ENB | 10 FY2016-FY2025 | 147/10/0/100 | 147/10/0/100 | 0 | 2.9e-11 | 78.0 | 235 |
+| AAPL | 10 FY2017-FY2026 | 155/5/0/90 | 155/5/0/88 (FY2016-FY2025) | 0 | 1.2e-10 | 70.5 | 193 |
+| CVX | 10 FY2016-FY2025 | 137/19/0/104 | 137/19/0/104 | 1 (Cash) | 5.8e-11 | 72.8 | 207 |
+| JPM | 10 FY2016-FY2025 | 121/29/0/90 | 121/29/0/90 | 1 (Revenue) | 0.0 | 179.0 | 229 |
+| TRP | 40-F message, as expected | - | - | - | - | 1.5 | - |
+| XOM | KNOWN (section 4) | - | - | - | - | 1.4 | - |
+
+- **PASS/WARN/FAIL counts are identical to section 6 for every ticker**, KNOWN_FAILURES
+  unchanged (`XOM`). The workbooks are larger (Facts, Notes, Filings and AI Guide sheets
+  are written in annual mode too, Facts with annual rows only; Notes has headers only).
+- **AAPL** gained its FY2026 10-K (fiscal year ended September 2026, filed after the
+  2026-10-25 run), so the 10-year window moved to FY2017-FY2026; P/W/F unchanged at
+  155/5/0, two more SKIPs. Data, not code.
+- **KNTK** read 142/2/0/89 on its first, cold pass (95.5 s, workbook 247 KB). An immediate
+  rerun from the freshly filled cache gave 143/1/0/90 (14.3 s, 251 KB), equal to section 6,
+  and the pipeline at 010d329 and at HEAD produce byte-identical check lists and row keys
+  for KNTK from the same cache (`q_years=0, notes=False`). The first pass is a transient
+  fetch difference during the cold run (a page or the companyfacts file that failed and was
+  skipped), not a code change. Recorded here; nothing to fix.
+- The `rfile` row-key change (trailing footnote markers dropped from the key, kept in the
+  label) moved no annual count: no ticker's 10-K pages repeat a tag with marker-only label
+  differences, and the golden annual snapshot test still passes.
+
+### 7.2 Quarterly history (`--quarters 3 --excel`)
+
+```
+python scripts/regress.py --quarters 3 --excel --ua "SEC-Model-Framework regression admin@secmodelframework.dev" \
+    OKE EPD ET KMI WMB MPLX TRGP KNTK ENB AAPL CVX JPM TRP XOM
+```
+
+Result: **13 of 14 pass; exit code 0.** XOM KNOWN, TRP the 40-F message. Every quarterly
+assertion holds for every built ticker: each `ytd` period has IS/BS/CF values, a derived
+Q4* exists for every fiscal year with a 10-K and a 9M 10-Q, the LTM is present (AAPL: `LTM =
+FY`, its latest filing is the FY2026 10-K), zero FAIL checks, >= 5 notes per 10-K and >= 3 per
+10-Q, Facts and Notes sheets with rows, no `#REF!`, and **zero Excel error cells in all 12
+workbooks** (`--excel`). The WARN count of every ticker equals its annual-only count: the
+quarterly checks (BS balances / NI tie / cash roll per year-to-date period, `9M = Q1+Q2+Q3`,
+derived-Q4 outlier, discrete-quarter cash roll) added PASS and SKIP rows only.
+
+`10-Q/qp` = 10-Qs read / quarterly periods (quarter, ytd, Q4*, LTM). `notes` = NoteRecords
+(notes + MD&A + risk factors over all 10-Ks and 10-Qs used). `s` = cold seconds (the cache
+had expired; SEC returned 502/504 on some pages and one DNS failure, each retried with
+back-off, which is where OKE's 81 minutes and JPM's 7.9 hours went: see "Transient fetch
+failures" below). `value` = DCF perpetuity / exit from Excel, no price.
+
+| Ticker | Years | 10-Q/qp | notes | P/W/F/S | annual P/W/F/S | s | KB | value |
+|---|---|---|---|---|---|---|---|---|
+| OKE | 10 FY2016-FY2025 | 12/28 | 366 | 234/0/0/93 | 160/0/0/93 | 4,840 | 1,653 | 105.97 / 149.27 |
+| EPD | 10 FY2016-FY2025 | 12/28 | 451 | 224/10/0/123 | 150/10/0/123 | 1,154 | 2,194 | 23.78 / 19.88 |
+| ET | 10 FY2016-FY2025 | 12/28 | 366 | 234/0/0/107 | 160/0/0/105 | 952 | 2,987 | 26.09 / 16.82 |
+| KMI | 10 FY2016-FY2025 | 12/28 | 355 | 225/9/0/135 | 151/9/0/135 | 668 | 1,943 | 14.16 / 13.76 |
+| WMB | 10 FY2016-FY2025 | 12/28 | 361 | 230/0/0/74 | 160/0/0/70 | 804 | 1,924 | 21.21 / 33.88 |
+| MPLX | 10 FY2016-FY2025 | 12/28 | 452 | 232/2/0/142 | 158/2/0/142 | 1,050 | 2,101 | 118.64 / 69.81 |
+| TRGP | 10 FY2016-FY2025 | 12/28 | 479 | 233/0/0/99 | 159/0/0/99 | 1,232 | 1,840 | 20.98 / 67.43 |
+| KNTK | 9 FY2017-FY2025 | 12/28 | 397 | 217/1/0/90 | 143/1/0/90 | 993 | 1,408 | 25.60 / 101.00 |
+| ENB | 10 FY2016-FY2025 | 12/28 | 459 | 221/10/0/100 | 147/10/0/100 | 1,161 | 1,560 | 47.93 / 64.88 |
+| AAPL | 10 FY2017-FY2026 | 9/21 | 252 | 212/5/0/90 | 155/5/0/90 | 516 | 892 | 410.00 / 177.91 |
+| CVX | 10 FY2016-FY2025 | 12/28 | 535 | 211/19/0/104 | 137/19/0/104 | 1,216 | 1,438 | 135.95 / 123.20 |
+| JPM | 10 FY2016-FY2025 | 12/28 | 664 | 188/29/0/97 | 121/29/0/90 | 28,475 | 2,922 | -185.09 / -185.09 |
+| TRP | 40-F message, as expected | - | - | - | - | 0.1 | - | - |
+| XOM | KNOWN (section 4) | - | - | - | - | 0.0 | - | - |
+
+28 quarterly periods for a December filer = 3 years x (Q1, 3M, Q2, 6M, Q3, 9M, Q4*) + the
+FY2025 Q4* needs... precisely: FY2023 and FY2024 give 7 each (Q4* included), FY2025 gives 7,
+FY2026 gives Q1, 3M, Q2, 6M, Q3, 9M (no 10-K yet) = 6, plus `LTM FY2026 Q3` = 28, from 12
+10-Qs (FY2023 Q1 to FY2026 Q3; FY2023 is covered because the window is `fy > 2025 - 3`).
+AAPL (September year end, latest filing the FY2026 10-K): 9 10-Qs (FY2024 Q1 to FY2026 Q3),
+21 periods, no LTM.
+
+**Deleveraging join (Review Focus 5).** Asserted for OKE, reported for the others:
+
+| Ticker | Largest total-debt decrease | To | Matching notes (title `debt|credit|liquidity`) |
+|---|---|---|---|
+| OKE | -4,502 | 2026-09-30 (FY2026 Q3) | Debt |
+| EPD | -1,240 | 2022-12-31 (FY2022) | Debt Obligations |
+| ET | -1,736 | 2021-12-31 (FY2021) | Debt Obligations |
+| KMI | -2,631 | 2019-12-31 (FY2019) | Debt (Notes) |
+| WMB | -2,567 | 2017-12-31 (FY2017) | Debt, Banking Arrangements, and Leases; Fair Value Measurements, Guarantees, and Concentration of Credit Risk |
+| MPLX | -1,193 | 2025-06-30 (FY2025 Q2) | Debt |
+| TRGP | -4,470 | 2019-12-31 (FY2019) | Debt Obligations |
+| KNTK | -342 | 2025-12-31 (FY2025) | Debt and Financing Costs |
+| ENB | -2,060 | 2025-06-30 (FY2025 Q2) | Debt |
+| AAPL | -9,830 | 2024-12-28 (FY2025 Q1) | Debt |
+| CVX | -37,781 | 2018-12-31 (FY2018) | Short-Term Debt; Long-Term Debt |
+| JPM | -18,889 | 2019-12-31 (FY2019) | Credit Risk Concentrations; Allowance for Credit Losses; Long-term Debt |
+
+Every ticker's join lands on a filing whose notes include a debt note: the Facts -> Notes
+join the AI Guide describes works on all twelve.
+
+### COM check (`Visible=False`, `CalculateFull`, closed without saving)
+
+`OKE.xlsx` and `EPD.xlsx` from the `--quarters 3` run, opened read-only with
+`DisplayAlerts=False` (script in the task 6 report; the regression's `--excel` had already
+asserted zero error cells on all twelve).
+
+- **Error cells:** OKE 16 sheets, 92,359 non-empty cells, 0 error cells; EPD 16 sheets,
+  95,538 non-empty cells, 0 error cells.
+- **Derived Q4* revenue, by hand** (IS (As Reported), row "Total revenues (Note Q)" for
+  OKE, "Revenues" for EPD; the cell formula is `=IF(OR(FY="",9M=""),"",N(FY)-N(9M))`):
+  - OKE FY2023 Q4* = 17,677 - 12,442 = **5,235** (Excel 5,235.0); FY2024 Q4* = 21,698 -
+    14,698 = **7,000**; FY2025 Q4* = 33,629 - 24,564 = **9,065**.
+  - EPD FY2023 Q4* = 49,715 - 35,093 = **14,622**; FY2024 Q4* = 56,219 - 42,018 =
+    **14,201**; FY2025 Q4* = 52,596 - 38,803 = **13,793**.
+- **LTM revenue, by hand** (`=IF(OR(FY="",YTD="",PRIOR=""),"",N(FY)+N(YTD)-N(PRIOR))`):
+  OKE `LTM FY2026 Q3` = 33,629 + 34,122 - 24,564 = **43,187** (Excel 43,187.0); EPD =
+  52,596 + 50,603 - 38,803 = **64,396** (Excel 64,396.0).
+- **DCF (annual, unchanged by the quarterly columns):** OKE value per share 105.99 /
+  149.29 (section 6: 105.28 / 148.23, the move is the valuation date `TODAY()`); EPD value
+  per unit 23.79 / 19.88 (23.72 / 19.84).
+
+### Fixes from this run
+
+| Ticker(s) | Symptom | Root cause and fix | Test |
+|---|---|---|---|
+| OKE | The 10-Q's ending-cash row "Cash and cash equivalents at end of period (a)" and the 10-K's "... end of period" merged as two rows, so the derived cash copies filled each from its own filing. | `rfile._unique_key` drops trailing footnote markers (`(a)`, `(1)`, `(iv)`, `(a)(b)`) from the label part of the key; the label keeps them. | `test_trailing_footnote_marker_is_not_part_of_the_row_key`, `test_rows_differing_only_by_a_footnote_marker_merge_into_one_row` |
+| ENB (every 10-Q) | WARN "MD&A not found in primary document" although `ITEM 2. MANAGEMENT'S DISCUSSION ...` is in the body. | The MD&A body cites "Part I, Item 1. Financial Statements" with the reference starting a line 249 characters in; `extract_mdna` took any Item line as the section's end. **Fix:** the end is the next PART heading or the next Item numbered above the section's own (`_section_end`); a lower Item is a cross-reference. ENB FY2024 Q1 MD&A: 53,013 chars. | `test_extract_mdna_cross_reference_to_a_lower_item_does_not_end_the_section` |
+| TRGP (10-Ks), EPD FY2023 | WARN "Risk factors not found" (TRGP), both sections affected on other filers. | Inline XBRL renders the heading as adjacent `<span>`s (`Item 1A. Ris` + `k Factors`) and `html_to_text` used `get_text("\n")`, which put every text node on its own line. **Fix:** `html_to_text` walks the tree: inline elements never break a line, table cells are joined with a space, other elements start a line, an empty block is a blank line. The fixture round trip (`PRIMARY.txt`) is unchanged. TRGP FY2025 risk factors: 119,282 chars; EPD FY2023 risk factors found. | `test_html_to_text_keeps_inline_elements_on_one_line`, `test_extract_mdna_heading_split_across_inline_spans` |
+| KNTK (annual) | 142/2/0/89 on the cold pass. | Transient (section 7.1); reproduces the baseline on rerun. | - |
+
+Rerun after the two `notes` fixes (`--quarters 3 ENB TRGP`, warm cache): ENB 221/10/0/100,
+482 NoteRecords (was 459), **no note warning**; TRGP 233/0/0/99, 496 NoteRecords (was 479),
+**no note warning** (the five "Risk factors not found" are gone, FY2017 and FY2022 included).
+
+### Known limitations (documented, not fixed)
+
+- **CVX and JPM 10-Ks: "MD&A not found".** Their Item 7 holds only a pointer ("The index
+  to Management's Discussion and Analysis ... is on page 25"; JPM: "appears on pages
+  48-163") and the MD&A body follows later under the bare title, interleaved with page
+  headers repeating it, with no Item heading of its own. The spec's ruling (section 7 and
+  Review Focus 4) is best effort with a WARN; the notes from the R-pages are the guaranteed
+  path and are complete for both (CVX 535 NoteRecords, JPM 664). Risk factors are found for
+  both. A pointer-aware rule (take the bare-title section after a short Item 7) was not
+  added: on JPM it would also swallow the financial statements that follow the MD&A in the
+  same document.
+- **Transient fetch failures.** The run met several `502 Bad Gateway` / `504 Gateway
+  Time-out` responses and one DNS failure from `www.sec.gov`; each note page that failed
+  after the client's three retries is a warning (`note 13 'INCOME TAXES' not fetched`) and
+  the build goes on. The 7.9-hour JPM build is the cost of the back-off on a 10-year, 12
+  10-Q, 664-note filer during an SEC slow spell, not of the parser (a warm rebuild is under
+  a minute). The notes count per filing is still >= 5 / >= 3 everywhere.
+- **A quarter with no readable 10-Q** keeps its periods only when a later filing's
+  comparatives cover them; otherwise the quarter is dropped with a progress line.
+- **The model stays annual** (Stage A); quarterly data lives on the As-Reported, Facts and
+  Notes sheets and in the companions.

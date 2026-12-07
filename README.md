@@ -3,8 +3,9 @@
 Type a US stock ticker and get a linked, formula-driven Excel model built from the company's
 own SEC filings: income statement, balance sheet and cash flow statement, a forecast, a cost
 of capital (WACC) and a discounted cash flow (DCF) valuation. The app reads the as-reported
-financial statements from each 10-K on SEC EDGAR, lines them up across years, checks that they
-tie out, and writes the workbook. It works for any US-GAAP filer, whether a corporation
+financial statements from each 10-K and 10-Q on SEC EDGAR, lines them up across years and
+quarters, checks that they tie out, captures every note to the financial statements with the
+MD&A, and writes the workbook. It works for any US-GAAP filer, whether a corporation
 (shares, dividends) or a partnership (units, distributions); the words in the workbook follow
 the entity type. No API key or paid data is needed.
 
@@ -20,29 +21,39 @@ edited by an analyst, not trusted as it comes.
 4. In the sidebar type a **ticker** (for example `AAPL`) and your **name and email**
    (for example `Jane Doe jane@example.com`). The SEC requires requests to identify the person
    making them, so use your real details.
-5. Click **Build model**, wait for the progress log to finish (a first run takes under a minute),
-   then click **Download Excel model**. The file is named `{TICKER}_3Stmt_{YYYY-MM-DD}.xlsx`.
+5. Click **Build model**, wait for the progress log to finish (a first run with three years of
+   quarterly history and notes takes two to four minutes; annual only, under a minute), then
+   click **Download model bundle (.zip)**. The zip is named `{TICKER}_3Stmt_{YYYY-MM-DD}.zip`
+   and holds `{TICKER}_model.xlsx`, `{TICKER}_data.json` and `{TICKER}_notes.md` (see
+   "Quarterly history, notes and the AI sheets"). With "Write companion JSON/MD" off the
+   button downloads the `.xlsx` alone.
 
-Other sidebar settings: years of history (2 to 15, default 10), forecast years (3 to 7,
-default 5), a **Market inputs** box (share or unit price, beta, risk-free rate, market risk
-premium; leave the price at 0 to enter it later in the workbook), and **CIK override
-(advanced)** (a CIK is the SEC's company ID number) for the case described under Limitations. Downloaded SEC pages are cached in
-`.cache/`, so running the same ticker again is fast.
+Other sidebar settings: years of history (2 to 15, default 10), **quarterly history** in
+fiscal years (0 to 5, default 3; 0 = annual only), forecast years (3 to 7, default 5),
+**Include notes and MD&A** (default on), **Write companion JSON/MD** (default on), a
+**Market inputs** box (share or unit price, beta, risk-free rate, market risk premium; leave
+the price at 0 to enter it later in the workbook), and **CIK override (advanced)** (a CIK is
+the SEC's company ID number) for the case described under Limitations. Downloaded SEC pages
+are cached in `.cache/`, so running the same ticker again is fast.
 
 ## What you get
 
 | Sheet | Contents |
 |---|---|
-| **Cover** | Company, CIK, fiscal year end, currency, entity type (corporation or partnership), years pulled, the filing used for each year, a count of check results, and links to every sheet |
+| **Cover** | Company, CIK, fiscal year end, currency, entity type (corporation or partnership), years pulled, the quarterly window, the filings used, a count of check results, and links to every sheet |
+| **AI Guide** | One screen written for an assistant reading the workbook: what each sheet holds, the period labels, the units and how to join numbers to notes |
 | **Checks** | Every data check with the two numbers compared, the tolerance and a note |
 | **Model** | Income statement, balance sheet and cash flow on one sheet, history then forecast, all linked, with ratios underneath and a balance check row |
 | **Revenue Streams** | 25 rows each for revenue and operating cost by stream (segment, product, region, asset), by forecast year; row 1 is a placeholder that grows the company total |
 | **Drivers** | Forecast assumptions by year (growth, margins, capex, tax, interest, working-capital days, payout, minimum cash) plus the model switches |
 | **WACC** | Cost of equity (CAPM, the standard risk-and-return formula), cost of debt, capital weights, beta selection and a sensitivity grid; the share or unit price lives here |
 | **DCF** | Unlevered free cash flow, terminal value, bridge to equity, value per share or unit, and sensitivity grids made of ordinary formulas (no Excel Data Tables) |
-| **Mapping** | One row per model concept, with the as-reported line it was taken from in each year, and an editable key to repoint it |
-| **Income Statement, Balance Sheet, Cash Flow (As Reported)** | Every line of the filing in its original order and indentation, with the SEC's numbers |
-| **Sources** | Form, accession number, filing date and link to the SEC report page (R-file) for each statement and year |
+| **Facts** | Every number in the workbook as one flat row per statement, line and period (values snapshotted at build time), with the XBRL tag, the filing and a link to the SEC page |
+| **Notes** | Every note to the financial statements, the MD&A and the risk factors of every filing used, as text, one row per note (long notes split into parts) |
+| **Filings** | One row per filing used: form, accession, filing date, period end, fiscal year and quarter, statements found, notes count, whether the MD&A was found |
+| **Mapping** | One row per model concept, with the as-reported line it was taken from in each period, and an editable key to repoint it |
+| **Income Statement, Balance Sheet, Cash Flow (As Reported)** | Every line of the filing in its original order and indentation, with the SEC's numbers: the fiscal years, then the quarterly columns |
+| **Sources** | Form, accession number, filing date and link to the SEC report page (R-file) for each statement and period |
 
 Colour legend, used on every sheet:
 
@@ -56,6 +67,73 @@ Colour legend, used on every sheet:
 The file has formulas and no stored results, so you need Excel (or another spreadsheet app that
 calculates formulas) to see numbers: previewers and readers that do not calculate (for example
 `openpyxl` with `data_only=True`) show empty cells.
+
+## Quarterly history, notes and the AI sheets
+
+**Quarterly window.** "Quarterly history (fiscal years)" pulls the 10-Qs of the last N fiscal
+years (default 3) and adds their columns to the three As-Reported sheets after the annual
+ones, in this order for each fiscal year: `FY2026 Q1`, `FY2026 3M`, `FY2026 Q2`, `FY2026 6M`,
+`FY2026 Q3`, `FY2026 9M`, `FY2026 Q4*`. The `3M`/`6M`/`9M` columns are the year-to-date
+figures exactly as filed (a 10-Q cash flow statement is cumulative). The `Q` columns are
+discrete quarters: the filed three-month column where the filing has one (income statement),
+otherwise the difference of two year-to-date columns (cash flow, Q2 = 6M − 3M, Q3 = 9M − 6M).
+`Q4*` is derived as the 10-K year less the 9M column, and `LTM FY2026 Q3` (last twelve
+months) as FY + YTD − prior YTD; both appear only when the filings allow them. Every derived
+cell is a live formula over the As-Reported cells on the same sheet (the `*` in the header and
+the legend line mark them), so repointing a key still flows through. The quarterly checks
+(balance sheet balances, net income tie and cash roll on the year-to-date columns, `9M =
+Q1+Q2+Q3`, a derived-Q4 outlier warning, a discrete-quarter cash roll) are listed on the
+Checks sheet with the annual ones. The Model, Drivers, WACC and DCF sheets stay annual in this
+release; a quarter whose 10-Q cannot be read is skipped (the progress log says so) unless a
+later filing's comparative columns cover it.
+
+**Notes and MD&A.** With "Include notes and MD&A" on, every note to the financial statements
+of every 10-K and 10-Q used (the filing's "Notes" pages on EDGAR) is captured as plain text,
+tables flattened to `| label | 2025 | 2024 |` rows, plus the MD&A (Management's Discussion and
+Analysis) and, from 10-Ks, the risk factors, read from the filing's main document. MD&A
+capture is best effort: when a document's section headings cannot be found the build goes on
+with a warning (listed under "note warnings" in the app). A note longer than Excel's cell
+limit is split into consecutive rows (`part 1 of 3` and so on) with nothing lost. Past 40 MB
+of note text, notes older than the quarterly window keep only their first 2,000 characters in
+the workbook; the companion JSON always has the full text.
+
+**The four AI sheets.** `Facts`, `Notes`, `Filings` and `AI Guide` exist so an assistant
+(Claude in Excel, or any tool that reads a sheet) can join numbers to filing text without
+understanding the model's layout:
+
+- `Facts` — one row per statement, line and period, with `period_label`, `period_end`,
+  `fiscal_year`, `fiscal_quarter`, `value`, `unit`, `source` (`reported`, `derived` or
+  `forecast`), the XBRL tag, the filing's accession and the link to the SEC page. The Model
+  lines (history and forecast) are included as `statement = Model`. Values are numbers
+  written at build time; the Model sheet is the live one.
+- `Notes` — one row per note (or part): `fiscal_year`, `fiscal_quarter` (blank for a 10-K),
+  `note_no` (0 for the MD&A and risk factors), `title`, `text`, `accession`, `r_file_url`.
+- `Filings` — one row per filing used.
+- `AI Guide` — the conventions above in plain words, with worked example questions.
+
+Join `Facts` to `Notes` on `fiscal_year` + `fiscal_quarter` (or on `accession`). Example, in
+Claude in Excel with the workbook open: *"I noticed a major deleveraging spike — is there
+anything in the notes for those quarters about it?"* The assistant filters `Facts` to the
+balance sheet's debt lines, finds the quarter with the largest decrease by `period_end`, takes
+that row's `fiscal_year` and `fiscal_quarter`, and reads the `Notes` rows for the same quarter
+whose title matches debt, credit or liquidity (plus the MD&A row, `note_no` 0).
+
+**Companions.** With "Write companion JSON/MD" on, the download is a zip:
+`{TICKER}_model.xlsx` (the workbook), `{TICKER}_data.json` (`ticker`, `built_at`, `periods`,
+`facts`, `notes` with full text, `filings`; dates as ISO strings) and `{TICKER}_notes.md`
+(one `## FY2026 Q3 10-Q (filed 2026-11-04)` section per filing, the MD&A and risk factors
+first, then `### Note 5 — Debt` and its text). The JSON and Markdown are for tools that read
+files rather than spreadsheets.
+
+**Limitations of this part.** Q4 is always derived, even when a 10-K prints a fourth-quarter
+table. Quarterly columns exist only where a 10-Q was read or a later filing's comparatives
+cover the quarter, so a company's first quarters in the window can be missing. Discrete cash
+flow quarters and the LTM compound two filings' rounding, so their cash roll is a WARN-level
+check. Note text is the filing's XBRL rendering: footnote markers are removed and tables are
+flattened, so wide tables read best in the companion files. The MD&A is found by its
+heading; filings whose headings only appear in the table of contents, or whose Item 7 holds
+only a pointer to an MD&A printed later under a bare title (Chevron's and JPMorgan's 10-Ks),
+yield no MD&A row (a note warning says so; the notes themselves are still complete).
 
 ## How to use the model
 
@@ -124,7 +202,9 @@ larger of 1 (in millions) or 0.5% of the larger figure, to allow for rounding.
 
 ## Limitations
 
-- **Annual 10-K filings only.** Quarterly filings are not used.
+- **The model is annual.** Quarterly history appears on the As-Reported, Facts and Notes
+  sheets; the Model, Drivers, WACC and DCF sheets use the fiscal years only. Quarterly history
+  covers 10-Qs; no 8-Ks or proxy statements are read.
 - **Foreign filers (Forms 40-F and 20-F) are not supported.** They have no US-GAAP XBRL
   statements; the app says so and stops.
 - **Non-US-dollar reporters are shown unconverted.** The currency is read from the filing and
