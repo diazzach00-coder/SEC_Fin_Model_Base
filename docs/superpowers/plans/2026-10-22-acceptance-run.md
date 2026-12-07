@@ -272,7 +272,7 @@ section 1.
 Branch `quarterly-notes` at 16b8163 and after (Task 6 of the Stage A plan). `pytest tests -W
 error -m "not network"`: 488 passed (after the 2026-12-07 fix round, section 7.3). The
 `.cache/` had expired (7-day TTL), so every build below re-fetched its pages; the seconds are
-cold-fetch times. Warm (cached) rebuilds measured on 2026-12-07: OKE 103.5 s with
+cold-fetch times. Warm (cached) rebuilds measured on 2026-12-07: OKE 125.0 s with
 `--quarters 3 --excel`, ENB 156 s, TRGP 194 s (`--quarters 3`), KNTK 14 s annual only.
 
 ### 7.1 Annual-only (`--quarters 0`) must match section 6
@@ -435,7 +435,7 @@ Rerun after the two `notes` fixes (`--quarters 3 ENB TRGP`, warm cache): ENB 221
 | Deep nesting | `_document_text` recursed per element. | Iterative walk with an explicit stack. | `test_html_to_text_survives_very_deep_nesting` (1,500 levels) |
 | Marker case | `(A)` in "Series (A)" was dropped from the row key. | `_TRAILING_MARKER` without `re.I`: lower-case letters, roman numerals, digits only. | `test_uppercase_series_letter_is_not_a_footnote_marker` |
 
-OKE regenerated on the warm cache (`--quarters 3 --excel --out out/stage_a OKE`): 103.5 s warm, 234/0/0/93, 12 10-Qs / 28 periods, 370 NoteRecords, zero Excel error cells, join -4,502 to FY2026 Q3 -> `Debt`. openpyxl on `out/stage_a/OKE.xlsx`, Mapping sheet: the IncomeTax row reads `-INDEX(` in all 38 period columns (FY2016-FY2025 and the 28 quarterly columns), InterestExpense `-INDEX(` in all 38, NIToNCI and Revenue `INDEX(` in all 38: no mixed row.
+OKE regenerated on the warm cache (`--quarters 3 --excel --out out/stage_a OKE`): 125.0 s warm (103.5 s on an earlier rerun), 234/0/0/93, 12 10-Qs / 28 periods, 370 NoteRecords, zero Excel error cells, join -4,502 to FY2026 Q3 -> `Debt`. openpyxl on `out/stage_a/OKE.xlsx`, Mapping sheet: the IncomeTax row reads `-INDEX(` in all 38 period columns (FY2016-FY2025 and the 28 quarterly columns), InterestExpense `-INDEX(` in all 38, NIToNCI and Revenue `INDEX(` in all 38: no mixed row.
 
 ### Known limitations (documented, not fixed)
 

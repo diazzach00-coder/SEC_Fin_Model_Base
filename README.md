@@ -212,7 +212,7 @@ larger of 1 (in millions) or 0.5% of the larger figure, to allow for rounding.
 - **The model is annual.** Quarterly history appears on the As-Reported, Facts and Notes
   sheets; the Model, Drivers, WACC and DCF sheets use the fiscal years only. Quarterly history
   covers 10-Qs; no 8-Ks or proxy statements are read.
-- **The "deleveraging" join is about decreases.** Controller ruling (2026-12-07): The regress join is the "deleveraging" test from the user's own question, so it keeps the largest total-debt DECREASE (not absolute change) — for OKE that is FY2026 Q3 (−4,502), whereas absolute change would pick the FY2023 Q3 Magellan acquisition (+9,208), which is the wrong question. Name the function/assertion `deleveraging_join` and say in §7 that it intentionally narrows Review Focus 5 to decreases. Restore `subsequent` to `DEBT_NOTE_RE` per spec (`debt|credit|liquidity|subsequent`). Also guard double counting: if a line whose label matches `total debt|total borrowings` exists, use it alone instead of summing components.
+- **The "deleveraging" join looks for decreases only.** The regression script's OKE check finds the quarter with the largest total-debt *decrease*, not the largest absolute change (for OKE that is FY2026 Q3, −4,502; absolute change would pick the FY2023 Q3 Magellan acquisition, a debt increase). It prefers a "Total debt" line when the balance sheet has one, and matches note titles on debt, credit, liquidity or subsequent events. Ask Claude for increases explicitly if that is what you want.
 - **Foreign filers (Forms 40-F and 20-F) are not supported.** They have no US-GAAP XBRL
   statements; the app says so and stops.
 - **Non-US-dollar reporters are shown unconverted.** The currency is read from the filing and
