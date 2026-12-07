@@ -18,15 +18,69 @@ from .types import Filing, NoteRecord
 
 
 # ---- HTML -> plain text ---------------------------------------------------------------------
+# Elements that never break a line (a heading split into adjacent <span>s stays one line);
+# table cells are separated by a space; every other element starts and ends a line.
+_INLINE = {"a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "del", "dfn", "em", "font",
+           "i", "ins", "kbd", "label", "mark", "nobr", "q", "s", "samp", "small", "span",
+           "strike", "strong", "sub", "sup", "time", "tt", "u", "var", "wbr",
+           "ix:nonnumeric", "ix:nonfraction", "ix:continuation", "ix:footnote"}
+_CELLS = {"td", "th"}
+_DROP = {"script", "style", "ix:header", "head", "title"}
+
+
+def _document_text(node) -> str:
+    """Text nodes joined: nothing between inline elements, a space around table cells, one
+    line break at a block boundary, a blank line for a block without text; whitespace-only
+    text nodes count as a space."""
+    parts: list[str] = []
+    pending = [False]            # a block boundary was crossed since the last text
+
+    def text(s: str) -> bool:
+        if not s.strip():
+            parts.append(" ")
+            return False
+        if pending[0] and parts:
+            parts.append("\n")
+        pending[0] = False
+        parts.append(s)
+        return True
+
+    def walk(n) -> bool:         # whether any text was emitted
+        if isinstance(n, Comment):
+            return False
+        if isinstance(n, NavigableString):
+            return text(str(n))
+        if not isinstance(n, Tag):
+            return False
+        name = (n.name or "").lower()
+        if name in _DROP:
+            return False
+        if name in _INLINE:
+            return any([walk(c) for c in n.children])
+        if name in _CELLS:
+            parts.append(" ")
+            got = any([walk(c) for c in n.children])
+            parts.append(" ")
+            return got
+        pending[0] = True
+        got = any([walk(c) for c in n.children])
+        if not got and name in _PARA_BLOCKS | {"div"}:
+            parts.append("\n\n")                       # an empty block is a blank line
+        pending[0] = True
+        return got
+
+    walk(node)
+    return "".join(parts)
+
+
 def html_to_text(html: str | bytes) -> str:
     """Plain text of an HTML document: the inline-XBRL hidden header, scripts and styles
-    removed; whitespace collapsed to single spaces within lines; runs of blank lines
-    collapsed to one; ends with exactly one newline."""
+    removed; inline elements (span, b, a ...) do not break lines, table cells are joined
+    with a space, other elements start a line; whitespace collapsed to single spaces within
+    lines; runs of blank lines collapsed to one; ends with exactly one newline."""
     soup = BeautifulSoup(html, "html.parser")
-    for tag in soup.find_all(["ix:header", "script", "style"]):
-        tag.decompose()
     lines, blank = [], False
-    for line in soup.get_text("\n").splitlines():
+    for line in _document_text(soup).splitlines():
         line = " ".join(line.split())
         if line:
             lines.append(line)
@@ -284,7 +338,25 @@ def chunk(text: str, limit: int = 32000) -> list[str]:
 # factors, so a 10-Q's short "no material changes" Item 1A is kept (TOC entries are ~25).
 _MIN_SECTION = {"MD&A": 2000, "Risk factors": 200}
 _ITEM_HEADING = re.compile(r"(?im)^[ \t]*item[ \t]+(1a|2|7)\b[.:]?[ \t]*(.*)$")
-_NEXT_HEADING = re.compile(r"(?im)^[ \t]*(?:item[ \t]+\d|part[ \t]+(?:i|ii|iii|iv)\b)")
+_NEXT_HEADING = re.compile(r"(?im)^[ \t]*(?:item[ \t]+(\d+)([a-z]?)\b|part[ \t]+(?:i|ii|iii|iv)\b)")
+
+
+def _item_key(number: str, suffix: str) -> tuple[int, str]:
+    return int(number), suffix.lower()
+
+
+def _section_end(text: str, start: int, item: str) -> int:
+    """Where the section of ``item`` ("1a", "2", "7") ends: the next PART heading or the
+    next Item heading numbered above it. A line starting with a lower or equal Item (a
+    cross-reference such as "Item 1. Financial Statements" inside a 10-Q's MD&A) is not an
+    end. The end of the text when there is none."""
+    own = _item_key(item[:-1], item[-1]) if item[-1].isalpha() else _item_key(item, "")
+    pos = start
+    while (m := _NEXT_HEADING.search(text, pos)) is not None:
+        if m.group(1) is None or _item_key(m.group(1), m.group(2) or "") > own:
+            return m.start()
+        pos = m.end()
+    return len(text)
 _LOOKS_HTML = re.compile(r"(?i)<html|<document>")
 
 
@@ -301,9 +373,10 @@ def extract_mdna(primary: str | bytes, form: str) -> dict[str, str]:
     Headings are ``Item 2|7|1A`` lines whose title (same line, or the next non-blank line)
     starts with "management" (MD&A: Item 7 on a 10-K, Item 2 on a 10-Q) or "risk factors"
     (Item 1A). Of several such headings (table of contents + body) the LAST one followed by
-    >= 2,000 characters (MD&A) / 200 characters (risk factors) before the next Item / Part
-    heading wins; the section runs from its
-    heading to that next heading. A section not found is simply absent; never raises."""
+    >= 2,000 characters (MD&A) / 200 characters (risk factors) before the section's end
+    wins; the section runs from its heading to the next PART heading or the next Item
+    heading numbered above it (``_section_end``: a cross-reference line to a lower Item is
+    not an end). A section not found is simply absent; never raises."""
     if isinstance(primary, bytes) or _LOOKS_HTML.search(primary):
         primary = html_to_text(primary)
     text = primary.replace("\r\n", "\n").replace("\r", "\n")
@@ -320,8 +393,7 @@ def extract_mdna(primary: str | bytes, form: str) -> dict[str, str]:
             key = "Risk factors"
         else:
             continue
-        nxt = _NEXT_HEADING.search(text, m.end())
-        end = nxt.start() if nxt else len(text)
+        end = _section_end(text, m.end(), item)
         if end - m.start() >= _MIN_SECTION[key]:
             found[key] = text[m.start():end].strip()     # later occurrences overwrite
     return {k: found[k] for k in ("MD&A", "Risk factors") if k in found}

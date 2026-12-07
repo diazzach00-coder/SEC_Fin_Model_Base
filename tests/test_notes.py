@@ -246,6 +246,17 @@ def test_html_to_text_round_trip_of_primary_text():
     assert notes.html_to_text(html.encode("utf-8")) == head
 
 
+def test_html_to_text_keeps_inline_elements_on_one_line():
+    # TRGP's 10-K renders "Item 1A. Risk Factors" as two adjacent <span>s inside one <p>;
+    # inline elements never break the line, block elements do, table cells get a space.
+    html = ("<html><body><p><span>Item 1A. Ris</span><span>k Factors</span></p>"
+            "<div>Our <b>business</b> is <a href='#'>risky</a>.</div>"
+            "<table><tr><td>Revenue</td><td>100</td></tr><tr><td>Cost</td><td>90</td></tr></table>"
+            "<p>PART I &#8211; FINANCI<span>AL INFORMATION</span></p></body></html>")
+    assert notes.html_to_text(html) == ("Item 1A. Risk Factors\nOur business is risky.\n"
+                                        "Revenue 100\nCost 90\nPART I \u2013 FINANCIAL INFORMATION\n")
+
+
 def test_fetch_fixtures_script_shares_html_to_text():
     import importlib.util
     spec = importlib.util.spec_from_file_location(
@@ -349,6 +360,44 @@ def test_extract_mdna_toc_only_document_returns_empty():
            "Item 1A.\nRisk Factors\n45\nItem 2.\nUnregistered Sales\n45\n")
     assert notes.extract_mdna(toc, "10-Q") == {}
     assert notes.extract_mdna("", "10-K") == {}
+
+
+def test_extract_mdna_cross_reference_to_a_lower_item_does_not_end_the_section():
+    # ENB's 10-Q MD&A body refers to "Part I, Item 1. Financial Statements" with the
+    # reference starting a line: a lower-numbered Item is not the end of Item 2. The
+    # section ends at the next higher Item or the next PART.
+    body = "Results of operations improved. " * 100       # ~3,200 chars
+    text = ("Item 2.\nManagement's Discussion and Analysis\n35\nItem 3.\nQuantitative\n50\n"
+            "PART I - FINANCIAL INFORMATION\nITEM 1. FINANCIAL STATEMENTS\nnumbers\n"
+            "ITEM 2. MANAGEMENT'S DISCUSSION AND ANALYSIS OF FINANCIAL CONDITION\n"
+            "INTRODUCTION\nRead with the interim financial statements in Part I,\n"
+            "Item 1. Financial Statements\nof this quarterly report.\n"
+            f"{body}\nSee Item 7A of our annual report.\n{body}\n"
+            "ITEM 3. QUANTITATIVE AND QUALITATIVE DISCLOSURES ABOUT MARKET RISK\nShort.\n"
+            "PART II - OTHER INFORMATION\nItem 2\n.\nManagement's Discussion and Analysis -"
+            " Legal Update\nfor developments.\n")
+    sections = notes.extract_mdna(text, "10-Q")
+    assert sections["MD&A"].startswith("ITEM 2. MANAGEMENT'S DISCUSSION")
+    assert "Item 1. Financial Statements\nof this quarterly report." in sections["MD&A"]
+    assert sections["MD&A"].count("Results of operations improved.") == 200
+    assert "QUANTITATIVE AND QUALITATIVE" not in sections["MD&A"]
+    assert "Legal Update" not in sections["MD&A"]
+    # A 10-K: a cross-reference to Item 1 inside Item 7 is ignored too; Item 7A ends it.
+    text_k = ("PART II\nITEM 7. MANAGEMENT'S DISCUSSION AND ANALYSIS\nSee\nItem 1. Business\n"
+              f"for an overview.\n{body}\nITEM 7A. QUANTITATIVE DISCLOSURES\n{body}\n")
+    k = notes.extract_mdna(text_k, "10-K")["MD&A"]
+    assert k.count("Results of operations improved.") == 100 and "7A" not in k
+
+
+def test_extract_mdna_heading_split_across_inline_spans():
+    body = "Our business is risky. " * 100
+    html = ("<html><body><p>Item 1A. Risk Factors</p><p>27</p>"
+            "<p><span>Item 1A. Ris</span><span>k Factors</span></p>"
+            f"<p>{body}</p><p><span>Item 1B. Unres</span><span>olved Staff Comments</span></p>"
+            "<p>None.</p></body></html>")
+    sections = notes.extract_mdna(html, "10-K")
+    assert sections["Risk factors"].startswith("Item 1A. Risk Factors\nOur business is risky.")
+    assert "Unresolved" not in sections["Risk factors"]
 
 
 def test_extract_mdna_10k_items_7_and_1a_from_html():
