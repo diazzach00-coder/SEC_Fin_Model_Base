@@ -18,7 +18,8 @@ def _iso(o):
 
 def period_dict(p: Period) -> dict:
     return {"label": p.label, "end": p.end, "months": p.months, "kind": p.kind, "fy": p.fy,
-            "q": p.q, "recipe": list(p.recipe) if p.recipe else None}
+            "q": p.q, "recipe": list(p.recipe) if p.recipe else None,
+            "fallback_recipe": list(p.fallback_recipe) if p.fallback_recipe else None}
 
 
 def payload(ticker: str, periods: list[Period], facts_rows: list[dict],
@@ -65,10 +66,11 @@ def _md_text(text: str) -> str:
                      for ln in text.splitlines())
 
 
-def write_md(notes: list[NoteRecord], filings: list[dict]) -> bytes:
+def write_md(notes: list[NoteRecord], filings: list[dict], ticker: str = "") -> bytes:
     """Markdown: one ``##`` section per filing in (period_end, filing_date) order, each
     note as ``### Note 5 — Debt`` (MD&A / Risk factors first) followed by its full
-    text. Notes whose filing is not in ``filings`` get a section of their own."""
+    text. Notes whose filing is not in ``filings`` get a section of their own. The title
+    names ``ticker`` (else the notes' ticker)."""
     by_acc: dict[str, list[NoteRecord]] = {}
     for n in notes:
         by_acc.setdefault(n.accession, []).append(n)
@@ -82,8 +84,8 @@ def write_md(notes: list[NoteRecord], filings: list[dict]) -> bytes:
             n = recs[0]
             sections.append((n.period_end, n.filing_date, acc,
                              filing_heading(n.fy, n.q, n.form, n.filing_date)))
-    ticker = next((n.ticker for n in notes), "")
-    out = [f"# {ticker} filing notes".rstrip(), ""]
+    ticker = ticker or next((n.ticker for n in notes), "")
+    out = [f"# {ticker} filing notes".strip(), ""]
     for _, _, acc, heading in sorted(sections, key=lambda s: (s[0], s[1], s[2])):
         out += [heading, ""]
         for n in sorted(by_acc.get(acc, []), key=_note_order):

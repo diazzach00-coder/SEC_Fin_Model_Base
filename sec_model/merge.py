@@ -149,6 +149,8 @@ def merge_statements(parsed: list[tuple[Filing, ParsedStatement]],
     for period in periods:
         candidates = []
         for filing, ps in newest_first:
+            if period.kind == "annual" and not _is_annual_form(filing):
+                continue        # a 10-Q's prior-FYE comparative never supplies an annual cell
             idx = _column_index(ps, period)
             if idx is not None:
                 cells = {r.key: (r.values[idx] if idx < len(r.values) else None)

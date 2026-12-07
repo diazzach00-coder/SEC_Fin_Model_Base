@@ -63,12 +63,13 @@ class FakeClient:
     primary document) and a metadata-only FY2025 Q3 10-Q. ``calls`` records every URL."""
 
     def __init__(self, form="10-K", prior_10k=False, quarterly=False, amendment=None,
-                 broken: tuple = ()):
+                 broken: tuple = (), garbage: tuple = ()):
         """``amendment``: None, "full" (the 10-Q/A folder serves the same statement pages
         as the 10-Q) or "empty" (its folder serves nothing). ``broken``: URL prefixes whose
         requests raise ``requests.ConnectionError`` (a DNS failure)."""
         self.calls: list[str] = []
         self.broken = tuple(broken)
+        self.garbage = tuple(garbage)
         self.json = {
             TICKERS_URL: {"0": {"cik_str": CIK, "ticker": "OKE", "title": "ONEOK INC /NEW/"}},
             EXCHANGE_URL: {"fields": ["cik", "name", "ticker", "exchange"], "data": []},
@@ -108,6 +109,9 @@ class FakeClient:
         self.calls.append(url)
         if any(url.startswith(b) for b in self.broken):
             raise requests.ConnectionError(f"Failed to resolve 'www.sec.gov' for {url}")
+        if url in self.garbage:          # passes the anchor-tag check, has no report table
+            return ("<html><body><p>defref_us-gaap_Revenues us-gaap_Assets "
+                    "us-gaap_NetCashProvidedByUsedInOperatingActivities</p></body></html>")
         if url not in self.text:
             raise requests.HTTPError(f"404 for {url}")
         return self.text[url]
@@ -289,7 +293,8 @@ def test_quarterly_build_periods_statements_and_checks(okeq, oke):
     assert any(m.startswith(f"FY2026 Q3 10-Q {ACCESSION_10Q} -> IS R2, BS R6, CF R8")
                for m in r.log)
     assert any("FY2025 Q3: no 10-Q with all three statements" in m for m in r.log)
-    assert "FY2025 Q3: no 10-Q with all three statements; quarter skipped" in r.warnings
+    # Its periods survive through the FY2026 10-Q's comparatives, so no "skipped" warning.
+    assert not any("quarter skipped" in w for w in r.warnings)
     assert all(m.isascii() for m in r.log)
 
 
@@ -394,5 +399,19 @@ def test_connection_failure_on_one_10q_is_a_warning_not_a_failed_build():
     r = build("OKE", "test admin@example.com", client=client, progress=lambda m: None,
               q_years=3, notes=False, companions=False)
     assert [p.label for p in r.periods] == ["FY2024", "FY2025"]      # nothing covers the quarters
+    assert "FY2026 Q3: no 10-Q with all three statements; quarter skipped" in r.warnings
+    assert [f["accession"] for f in r.filings_rows] == [ACCESSION]
+
+
+def test_unparseable_10q_statement_page_is_a_warning_and_the_filing_is_skipped():
+    # The anchor-tag check in locate_statements passes on the served page list, but the IS
+    # page itself has no report table: parse_rfile raises ValueError. The filing is skipped
+    # with a warning instead of failing the build.
+    client = FakeClient(quarterly=True, garbage=(FOLDER_10Q + "R2.htm",))
+    r = build("OKE", "test admin@example.com", client=client, progress=lambda m: None,
+              q_years=3, notes=False, companions=False)
+    assert [p.label for p in r.periods] == ["FY2024", "FY2025"]
+    assert any(w.startswith("FY2026 Q3 10-Q") and "not parsed" in w and "ValueError" in w
+               for w in r.warnings)
     assert "FY2026 Q3: no 10-Q with all three statements; quarter skipped" in r.warnings
     assert [f["accession"] for f in r.filings_rows] == [ACCESSION]

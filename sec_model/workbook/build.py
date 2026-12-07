@@ -33,7 +33,12 @@ def quarterly_window(periods: list[Period]) -> str:
     first = min(p.fy for p in quarters)
     last = max(quarters, key=lambda p: (p.end, p.q or 0))
     q = f" Q{last.q}" if last.q and last.kind != "derived_q" else ""
-    return f"FY{first}–FY{last.fy}{q}"
+    window = f"FY{first}–FY{last.fy}{q}"
+    if not any(p.kind == "ltm" for p in periods):
+        annual = [p.fy for p in periods if p.kind == "annual"]
+        if annual:
+            window += f"; LTM: none — FY{max(annual)} is the latest twelve months"
+    return window
 
 
 def _sheet_notes(q_years: int, notes_on: bool, n_notes: int) -> dict[str, str]:
@@ -112,7 +117,7 @@ def build_workbook(*, company: str, ticker: str, cik: int, currency: str,
         A.write_ai_guide(wb, A.GuideInfo(
             company=company, ticker=ticker, currency=currency, quarterly_window=window,
             notes_count=len(notes), facts_count=len(facts_rows), notes_on=notes_on,
-            truncated=truncated, sheet_names=SHEET_ORDER))
+            truncated=truncated, sheet_names=SHEET_ORDER, entity_type=spec.entity_type))
         cover_filings = [(f"FY{f['fiscal_year']}", f["form"], f["accession"],
                           f["filing_date"], f.get("fiscal_quarter"))
                          for f in sorted(filings_rows or [],

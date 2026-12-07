@@ -36,6 +36,7 @@ def test_json_round_trips(payload, okeq):
     assert [p["label"] for p in data["periods"]] == [p.label for p in okeq.periods]
     q4 = next(p for p in data["periods"] if p["label"] == "FY2025 Q4*")
     assert q4 == {"label": "FY2025 Q4*", "end": "2025-12-31", "months": 3, "kind": "derived_q",
+                  "fallback_recipe": None,
                   "fy": 2025, "q": 4, "recipe": ["minus", "FY2025", "FY2025 9M"]}
     assert len(data["facts"]) == len(payload["facts"])
     spot = next(f for f in data["facts"] if f["period_label"] == "FY2026 Q3"
@@ -79,3 +80,18 @@ def test_bundle_zip():
         assert z.read("OKE_model.xlsx") == b"xlsx" and z.read("OKE_notes.md") == b"# md"
     with zipfile.ZipFile(BytesIO(C.bundle_zip("OKE", b"x", None, None))) as z:
         assert z.namelist() == ["OKE_model.xlsx"]
+
+
+def test_period_dict_carries_both_recipes(okeq):
+    by_label = {p.label: C.period_dict(p) for p in okeq.periods}
+    assert by_label["FY2025 Q4*"]["recipe"] == ["minus", "FY2025", "FY2025 9M"]
+    assert by_label["FY2025 Q4*"]["fallback_recipe"] is None
+    assert by_label["FY2026 Q3"]["fallback_recipe"] == ["minus", "FY2026 9M", "FY2026 6M"]
+    assert by_label["FY2026 Q3"]["recipe"] is None
+    assert by_label["FY2025"]["fallback_recipe"] is None
+
+
+def test_markdown_title_always_names_the_ticker(okeq):
+    md = C.write_md([], okeq.filings_rows, ticker="OKE").decode("utf-8")
+    assert md.startswith("# OKE filing notes\n")
+    assert C.write_md(okeq.notes, okeq.filings_rows).decode("utf-8").startswith("# OKE filing notes\n")

@@ -250,12 +250,16 @@ def test_merge_by_period_matches_ytd_and_quarter():
 
 
 def test_merge_by_period_bs_instant_matches_every_period_with_that_end():
+    # The 10-Q's instant column at its quarter end supplies the quarter and the 9M period;
+    # its prior-FYE comparative does NOT supply the annual FY2025 cell (annual periods are
+    # filled from annual forms only), which stays None without a 10-K.
     bs = stmt([(Q3_26, None), (FYE_25, None)], [row("us-gaap_Assets", "Assets", [9.0, 8.0])],
               stype="BS")
     m = merge_statements([(tenq(2026), bs)], PERIODS)
-    assert m.rows[0].values == {"FY2025": 8.0, "FY2025 Q3": None, "FY2025 9M": None,
+    assert m.rows[0].values == {"FY2025": None, "FY2025 Q3": None, "FY2025 9M": None,
                                 "FY2025 Q4*": None, "FY2026 Q3": 9.0, "FY2026 9M": 9.0,
                                 "LTM FY2026 Q3": None}
+    assert "FY2025" not in m.sources
 
 
 def test_merge_by_period_derived_never_matches_a_column():
@@ -400,3 +404,28 @@ def test_rows_differing_only_by_a_footnote_marker_merge_into_one_row():
     assert len(end_rows) == 1
     assert end_rows[0].values == {"FY2024": 4.0, "FY2025": 3.0}
     assert end_rows[0].label == "Cash at end of period (a)"
+
+
+def test_annual_cells_are_never_supplied_by_a_10q_comparative():
+    # The 10-Q (filed later) carries a prior-FYE balance-sheet comparative (752.867, a
+    # different rounding) and a line the 10-K lacks. Annual periods take values from annual
+    # forms only: the 10-K's 753.0 stays, and the 10-Q-only line has no FY2025 value while
+    # its own quarter is supplied.
+    from sec_model.periods import annual_periods, quarterly_periods, select_periods
+    fye, q3 = date(2025, 12, 31), date(2026, 9, 30)
+    annual = annual_periods(["FY2025"], {"FY2025": fye})
+    tenq = filing(2026, accession="0000000001-26-000039", filing_date=date(2026, 11, 4), form="10-Q")
+    tenq = Filing(cik=1, accession=tenq.accession, form="10-Q", filing_date=tenq.filing_date,
+                  report_date=q3, primary_doc="q.htm")
+    periods = select_periods(annual, quarterly_periods([tenq], annual, 12, 31, 1))
+    k = stmt([(fye, None)], [row("us-gaap_Assets", "Total assets", [753.0])], stype="BS")
+    q = stmt([(q3, None), (fye, None)],
+             [row("us-gaap_Assets", "Total assets", [800.0, 752.867]),
+              row("us-gaap_OtherAssetsNoncurrent", "Other", [5.0, 4.0])], stype="BS")
+    merged = merge_statements([(filing(2025), k), (tenq, q)], periods)
+    by = {r.key: r.values for r in merged.rows}
+    assert by["us-gaap_Assets"]["FY2025"] == 753.0
+    assert by["us-gaap_Assets"]["FY2026 Q3"] == 800.0
+    assert by["us-gaap_OtherAssetsNoncurrent"]["FY2025"] is None
+    assert by["us-gaap_OtherAssetsNoncurrent"]["FY2026 Q3"] == 5.0
+    assert merged.sources["FY2025"].form == "10-K"

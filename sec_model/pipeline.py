@@ -124,6 +124,7 @@ class _Run:
         self.located: dict[str, dict] = {}  # accession -> {stype: ReportEntry} of parsed filings
         self.quarters: dict[str, tuple[int, int]] = {}   # 10-Q accession -> (fy, q)
         self.warnings: list[str] = []      # quarters skipped; notes problems are added later
+        self.unread: list[tuple[int, int]] = []   # (fy, q) slots with no readable 10-Q
 
     def say(self, msg: str) -> None:
         self.log.append(msg)
@@ -165,6 +166,11 @@ class _Run:
                               fy_ends[fy_labels[-1]].day, q_years),
             [s["IS"] for _, s in used + q_used], annual) if q_years > 0 else []
         periods = select_periods(annual, quarterly)
+        covered = {p.label for p in quarterly}
+        for fy, qn in self.unread:        # a slot nothing covers, not even comparatives
+            if f"FY{fy} Q{qn}" not in covered and f"FY{fy} {3 * qn}M" not in covered:
+                self.warnings.append(f"FY{fy} Q{qn}: no 10-Q with all three statements; "
+                                     "quarter skipped")
         if quarterly:
             self.say(f"Quarterly periods: {quarterly[0].label} to {quarterly[-1].label} "
                      f"({len(quarterly)} columns)")
@@ -232,7 +238,7 @@ class _Run:
         json_bytes = md_bytes = zip_bytes = None
         if companions:
             json_bytes = write_json(payload(t, periods, facts_rows, notes, filings_rows))
-            md_bytes = write_md(notes, filings_rows)
+            md_bytes = write_md(notes, filings_rows, ticker=t)
             zip_bytes = bundle_zip(t, xlsx, json_bytes, md_bytes)
             self.say(f"Companions: {t}_data.json ({len(json_bytes) // 1024} KB), "
                      f"{t}_notes.md ({len(md_bytes) // 1024} KB); zip "
@@ -294,14 +300,23 @@ class _Run:
         for (fy, qn), candidates in slots.items():
             chosen = choose_source_filing(self.client, candidates)
             if chosen is None:
-                msg = f"FY{fy} Q{qn}: no 10-Q with all three statements"
-                self.say(msg)
-                self.warnings.append(msg + "; quarter skipped")
+                self.say(f"FY{fy} Q{qn}: no 10-Q with all three statements")
+                self.unread.append((fy, qn))
                 continue
             filing, located = chosen
             self.say(f"FY{fy} Q{qn} {filing.form} {filing.accession} -> " + _located_text(located))
+            try:
+                stmts = self._parse_statements(filing, located, unit_hint)
+            except ValueError as exc:     # a located page without a report table
+                self.warnings.append(f"FY{fy} Q{qn} {filing.form} {filing.accession}: statement "
+                                     f"page not parsed ({type(exc).__name__}: {exc}); "
+                                     "filing skipped")
+                self.say(f"FY{fy} Q{qn}: statement page not parsed; filing skipped")
+                self.located.pop(filing.accession, None)
+                self.unread.append((fy, qn))
+                continue
             self.quarters[filing.accession] = (fy, qn)
-            out.append((filing, self._parse_statements(filing, located, unit_hint)))
+            out.append((filing, stmts))
         return out
 
     def _notes_and_filings(self, filings: list[tuple[Filing, dict]], notes_on: bool
